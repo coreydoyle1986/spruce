@@ -12,14 +12,16 @@
   <form method="post" action="/cleanup/scan">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <input type="hidden" name="kind" value="{{ kind }}">
+    <input type="hidden" name="scope" value="{{ library_scope }}">
     <input type="hidden" name="look" value="{{ look }}">
     <input type="hidden" name="next" value="/cleanup?kind={{ kind }}{% if look %}&look={{ look }}{% endif %}">
     <button class="secondary" type="submit">Scan</button>
   </form>
   <form method="post" action="/cleanup/scan">
     <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="kind" value="{{ kind }}">
     <input type="hidden" name="fresh" value="1">
-    <input type="hidden" name="scope" value="">
+    <input type="hidden" name="scope" value="{{ library_scope }}">
     <input type="hidden" name="next" value="/cleanup?kind={{ kind }}{% if look %}&look={{ look }}{% endif %}">
     <button class="secondary" type="submit">Rescan all</button>
   </form>

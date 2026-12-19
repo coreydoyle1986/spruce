@@ -465,6 +465,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 return denied
             libraries = []
             saved = _read_libraries(app.state.keeper)
+            configured = {item.key: item for item in libraries_for(app.state.keeper) if item.key}
             for key, label in (
                 ("movies", "Movies"),
                 ("tv", "TV Shows"),
@@ -474,11 +475,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 ("photos", "Photos"),
             ):
                 item = saved.get(key) or {}
+                path = str(item.get("path") or "")
+                if not path and not settings.desktop:
+                    live = configured.get(key)
+                    if live is not None and live.enabled:
+                        path = str(live.root)
                 libraries.append(
                     {
                         "key": key,
                         "name": label,
-                        "path": item.get("path") or "",
+                        "path": path,
                         "writable": bool(item.get("writable")),
                     }
                 )
@@ -711,6 +717,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     "section": "cleanup",
                     "kind": kind,
                     "look": look,
+                    "library_scope": KIND_LIBRARY.get(kind, "") or "",
                     "kinds": KIND_LABELS,
                     "items": window,
                     "ready": ready,
@@ -776,10 +783,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 joiner = "&" if "?" in nxt else "?"
                 return RedirectResponse(nxt + joiner + "error=A+scan+is+already+running.", status_code=303)
             kind = str(form.get("kind") or "")
-            if "scope" in form:
+            tab_scope = KIND_LIBRARY.get(kind, "") or ""
+            if tab_scope:
+                scope = tab_scope
+            elif "scope" in form:
                 scope = str(form.get("scope") or "")
             else:
-                scope = KIND_LIBRARY.get(kind, "") or ""
+                scope = ""
             if scope and (".." in scope or scope.startswith("/") or "\\" in scope or scope not in {"", "movies", "tv", "books", "music", "audiobooks", "photos"}):
                 joiner = "&" if "?" in nxt else "?"
                 return RedirectResponse(nxt + joiner + "error=That+folder+is+not+inside+the+library.", status_code=303)

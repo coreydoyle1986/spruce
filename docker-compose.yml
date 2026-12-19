@@ -11,7 +11,7 @@ x-audiobooks: &audiobooks "${SPRUCE_LIBRARY_AUDIOBOOKS_HOST:-${KEEPER_LIBRARY_AU
 
 services:
   spruce:
-    image: spruce:1.0.0
+    image: spruce:1.0.1
     build:
       context: .
     env_file:
@@ -67,7 +67,7 @@ services:
     restart: unless-stopped
 
   spruce-backup:
-    image: spruce:1.0.0
+    image: spruce:1.0.1
     env_file:
       - .env
     environment:

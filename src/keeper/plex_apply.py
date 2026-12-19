@@ -413,6 +413,7 @@ def _apply_one(settings: Settings, conn: sqlite3.Connection, proposal_id: str, a
     library = library_for_path(settings, moves[0][2])
     if library is None:
         raise InvalidState("This folder is still read-only.")
+    foreign_subs = _foreign_subtitles(moves[0][0])
     old_parents = []
     for source, target, shown in moves:
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -445,7 +446,10 @@ def _apply_one(settings: Settings, conn: sqlite3.Connection, proposal_id: str, a
         subject_id=proposal_id,
         detail={"to": new_relative},
     )
+    for subtitle in foreign_subs:
+        _trash_foreign_subtitle(library, subtitle, conn, proposal_id, actor)
     for parent in old_parents:
+        _drop_empty_children(parent)
         _clear_leftover(library, parent, conn, proposal_id, actor)
         _prune_empty(library.root, parent)
 
@@ -571,6 +575,84 @@ def _name_stems(src: Path) -> list[str]:
     return stems
 
 
+_SUBTITLE_DIRS = {"subs", "subtitles", "subtitle"}
+
+
+def _subtitle_language(path: Path) -> str:
+    from keeper.orphan_subs import subtitle_language
+
+    return subtitle_language(path.name)
+
+
+def _foreign_subtitle(path: Path) -> bool:
+    """True when the filename clearly names a language other than English."""
+    if path.suffix.lower() not in _SUBTITLE:
+        return False
+    return _subtitle_language(path) == "other"
+
+
+def _subtitle_files(src: Path) -> list[Path]:
+    """Subtitle files beside the video, including a Subs folder."""
+    if not src.parent.is_dir():
+        return []
+    found = []
+    folders = [src.parent]
+    try:
+        children = list(src.parent.iterdir())
+    except OSError:
+        return []
+    for child in children:
+        if child.is_dir() and not child.is_symlink() and child.name.casefold() in _SUBTITLE_DIRS:
+            folders.append(child)
+    for folder in folders:
+        try:
+            entries = list(folder.iterdir())
+        except OSError:
+            continue
+        for item in entries:
+            if item.is_file() and item.suffix.lower() in _SUBTITLE:
+                found.append(item)
+    return found
+
+
+def _matched_subtitles(src: Path) -> list[Path]:
+    """Stem matches, plus the only subtitle beside the video."""
+    stems = _name_stems(src)
+    subtitles = _subtitle_files(src)
+    matched = [
+        item
+        for item in subtitles
+        if any(item.stem == stem or item.name.startswith(stem + ".") for stem in stems)
+    ]
+    if not matched and len(subtitles) == 1:
+        matched = list(subtitles)
+    # A same-stem .idx/.sub pair follows the language named on either file.
+    foreign_stems = {item.stem.casefold() for item in matched if _foreign_subtitle(item)}
+    kept = []
+    for item in matched:
+        if _foreign_subtitle(item) or item.stem.casefold() in foreign_stems:
+            continue
+        kept.append(item)
+    return kept
+
+
+def _foreign_subtitles(src: Path) -> list[Path]:
+    stems = _name_stems(src)
+    subtitles = _subtitle_files(src)
+    matched = [
+        item
+        for item in subtitles
+        if any(item.stem == stem or item.name.startswith(stem + ".") for stem in stems)
+    ]
+    if not matched and len(subtitles) == 1:
+        matched = list(subtitles)
+    foreign_stems = {item.stem.casefold() for item in matched if _foreign_subtitle(item)}
+    return sorted(
+        [item for item in matched if _foreign_subtitle(item) or item.stem.casefold() in foreign_stems],
+        key=lambda item: item.name,
+    )
+
+
 def _sidecars(src: Path) -> list[Path]:
     """Stem matches, plus the only subtitle in the folder (a YIFY .srt often has another name)."""
     if not src.parent.is_dir():
@@ -578,17 +660,13 @@ def _sidecars(src: Path) -> list[Path]:
     stems = _name_stems(src)
     children = [child for child in src.parent.iterdir() if child.is_file() and child.resolve() != src.resolve()]
     matched = []
-    subtitles = []
     for child in children:
         ext = child.suffix.lower()
-        if ext in _SUBTITLE:
-            subtitles.append(child)
-        if ext not in _SIDECAR:
+        if ext in _SUBTITLE or ext not in _SIDECAR:
             continue
         if any(child.stem == stem or child.name.startswith(stem + ".") for stem in stems):
             matched.append(child)
-    if len(subtitles) == 1 and subtitles[0] not in matched:
-        matched.append(subtitles[0])
+    matched.extend(_matched_subtitles(src))
     return sorted(matched, key=lambda item: item.name)
 
 
@@ -1175,8 +1253,11 @@ def _clear_leftover(library: LibrarySource, folder: Path, conn, proposal_id: str
     if folder == root or library.kind == "photo" or not folder.is_dir() or not _same_library(root, folder):
         return
     relative = folder.relative_to(root).as_posix()
-    if not relative or "/" not in relative:
+    if not relative:
         return
+    if not library.key and "/" not in relative:
+        return
+    _drop_empty_children(folder)
     names = list(folder.iterdir())
     if any(item.is_dir() for item in names):
         return
@@ -1317,6 +1398,42 @@ def _restore_trash(settings: Settings, conn, row, actor: str) -> None:
         raise InvalidState("The original folder already has that file. Nothing was restored.")
     _journal(conn, "undo", row["proposal_id"], library.key or "library", row["to_path"], row["from_path"], actor)
     os.rename(src, dest)
+
+
+def _drop_empty_children(folder: Path) -> None:
+    """Remove empty subtitle folders left beside a renamed video."""
+    try:
+        children = list(folder.iterdir())
+    except OSError:
+        return
+    for child in children:
+        if not child.is_dir() or child.is_symlink() or in_trash(child):
+            continue
+        _drop_empty_children(child)
+        try:
+            if child.is_dir() and not any(child.iterdir()):
+                child.rmdir()
+        except OSError:
+            continue
+
+
+def _trash_foreign_subtitle(library: LibrarySource, path: Path, conn, proposal_id: str, actor: str) -> None:
+    if not path.is_file() or not _same_library(library.root, path):
+        return
+    try:
+        relative = path.resolve().relative_to(library.root.resolve()).as_posix()
+    except (OSError, ValueError):
+        return
+    dest = library.root / TRASH_NAME / time.strftime("%Y%m%d") / relative
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shown = _display_relative(library, path)
+    _journal(conn, "trash", proposal_id, library.key or "library", shown, _display_relative(library, dest), actor)
+    os.rename(path, dest)
+    conn.execute(
+        "UPDATE files SET missing = 1 WHERE relative_path IN (?, ?)",
+        (shown, f"{library.key}/{relative}" if library.key else relative),
+    )
+    _prune_empty(library.root, path.parent)
 
 
 def _prune_empty(root: Path, start: Path) -> None:

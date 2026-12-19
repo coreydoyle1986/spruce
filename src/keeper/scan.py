@@ -632,7 +632,11 @@ def scan_library(
         _touch_scan(conn, scan_id, stage="duplicates", current_path="")
         with transaction(conn):
             exact, near = rebuild_duplicates(
-                conn, household_id, library_id, settings.near_dupe_threshold
+                conn,
+                household_id,
+                library_id,
+                settings.near_dupe_threshold,
+                prefixes=[scope_rel] if scope_rel else None,
             )
         if thumb_cache is not None and tool in {"", "dupe"}:
             _touch_scan(conn, scan_id, stage="duplicates", current_path="Previews")
@@ -640,7 +644,13 @@ def scan_library(
                 from keeper.thumbs import warm_duplicate_thumbnails
 
                 warm_duplicate_thumbnails(
-                    conn, settings.library_root, thumb_cache, library_id, cancel, settings=settings
+                    conn,
+                    settings.library_root,
+                    thumb_cache,
+                    library_id,
+                    cancel,
+                    settings=settings,
+                    prefixes=[scope_rel] if scope_rel else None,
                 )
             except Exception:
                 log_event(log, logging.WARNING, "Preview images were skipped", "scan.thumbs")

@@ -14,9 +14,49 @@ _FILENAME_DAY = re.compile(
 )
 
 
-def rebuild_duplicates(conn: sqlite3.Connection, household_id: str, library_id: str, threshold: int) -> tuple[int, int]:
-    conn.execute("DELETE FROM duplicate_members WHERE library_id = ?", (library_id,))
-    conn.execute("DELETE FROM duplicate_groups WHERE library_id = ?", (library_id,))
+def _under_prefixes(relative: str, prefixes: list[str]) -> bool:
+    folded = str(relative or "").casefold()
+    folders = [item.rstrip("/").casefold() for item in prefixes if item]
+    if not folders:
+        return True
+    return any(folded == folder or folded.startswith(folder + "/") for folder in folders)
+
+
+def _delete_scoped_groups(conn: sqlite3.Connection, library_id: str, prefixes: list[str]) -> None:
+    """Drop groups that belong only to the scanned folders. Other libraries stay."""
+    groups = conn.execute(
+        "SELECT id FROM duplicate_groups WHERE library_id = ?",
+        (library_id,),
+    ).fetchall()
+    for group in groups:
+        members = conn.execute(
+            """
+            SELECT f.relative_path
+            FROM duplicate_members m
+            JOIN files f ON f.id = m.file_id
+            WHERE m.group_id = ?
+            """,
+            (group["id"],),
+        ).fetchall()
+        if not members or not all(_under_prefixes(row["relative_path"], prefixes) for row in members):
+            continue
+        conn.execute("DELETE FROM duplicate_members WHERE group_id = ?", (group["id"],))
+        conn.execute("DELETE FROM duplicate_groups WHERE id = ?", (group["id"],))
+
+
+def rebuild_duplicates(
+    conn: sqlite3.Connection,
+    household_id: str,
+    library_id: str,
+    threshold: int,
+    prefixes: list[str] | None = None,
+) -> tuple[int, int]:
+    folders = [item.rstrip("/") for item in (prefixes or []) if item]
+    if folders:
+        _delete_scoped_groups(conn, library_id, folders)
+    else:
+        conn.execute("DELETE FROM duplicate_members WHERE library_id = ?", (library_id,))
+        conn.execute("DELETE FROM duplicate_groups WHERE library_id = ?", (library_id,))
     rows = list(
         conn.execute(
             """
@@ -28,6 +68,8 @@ def rebuild_duplicates(conn: sqlite3.Connection, household_id: str, library_id: 
             (library_id,),
         )
     )
+    if folders:
+        rows = [row for row in rows if _under_prefixes(row["relative_path"], folders)]
     exact = 0
     by_hash: dict[str, list] = defaultdict(list)
     photos = [row for row in rows if row["media_type"] == "photo" and row["sha256"]]

@@ -227,7 +227,9 @@ def _run_niced(command: list[str], *, timeout: int) -> subprocess.CompletedProce
         return None
 
 
-def warm_duplicate_thumbnails(conn, library_root: Path, cache_dir: Path, library_id: str, cancel=None, settings=None) -> int:
+def warm_duplicate_thumbnails(
+    conn, library_root: Path, cache_dir: Path, library_id: str, cancel=None, settings=None, prefixes=None
+) -> int:
     """Build previews for duplicate files. Runs inside the scan, at low priority."""
     rows = conn.execute(
         """
@@ -239,6 +241,17 @@ def warm_duplicate_thumbnails(conn, library_root: Path, cache_dir: Path, library
         """,
         (library_id,),
     ).fetchall()
+    folders = [str(item).rstrip("/") for item in (prefixes or []) if item]
+    if folders:
+        rows = [
+            row
+            for row in rows
+            if any(
+                str(row["relative_path"]).casefold() == folder.casefold()
+                or str(row["relative_path"]).casefold().startswith(folder.casefold() + "/")
+                for folder in folders
+            )
+        ]
     made = 0
     for row in rows:
         if cancel is not None and cancel.is_set():

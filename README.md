@@ -1,4 +1,4 @@
-# Spruce 1.0.0
+# Spruce 1.0.1
 
 Spruce cleans up a media library and resolves duplicates. It scans Movies, TV Shows, Books, Music, Audiobooks, and Photos, shows what is ready and what needs a look, and moves discarded copies to trash so a change can be undone.
 
@@ -64,7 +64,7 @@ Spruce listens on `127.0.0.1`. If port 8490 is busy, it picks another free port.
 
 ## macOS
 
-1. Download `Spruce-macos-arm64.zip` for Apple silicon or `Spruce-macos-x64.zip` for Intel, or build with `bash packaging/build-macos.sh`.
+1. Download `Spruce-macos-arm64.zip` for Apple silicon, or build with `bash packaging/build-macos.sh`.
 2. Unzip it and open `Spruce.app`.
 3. Spruce opens in your browser. Data is stored in `~/Library/Application Support/Spruce`.
 4. In Settings, type each library folder, for example `/Volumes/Media/Movies`, and save.
@@ -96,12 +96,12 @@ PYTHONPATH=src python -m pytest
 The Dockerfile uses `python:3.12-slim-bookworm`, which publishes `linux/amd64` and `linux/arm64`. Build both with:
 
 ```bash
-docker buildx build --platform linux/amd64,linux/arm64 -t spruce:1.0.0 .
+docker buildx build --platform linux/amd64,linux/arm64 -t spruce:1.0.1 .
 ```
 
 ## Release
 
-A `v*` tag builds the multi-arch image `ghcr.io/<owner>/spruce` and the desktop bundles `Spruce-windows-x64.zip`, `Spruce-macos-arm64.zip`, and `Spruce-macos-x64.zip`.
+A `v*` tag builds the multi-arch image `ghcr.io/<owner>/spruce` and the desktop bundles `Spruce-windows-x64.zip` and `Spruce-macos-arm64.zip`.
 
 ## Release zip
 
