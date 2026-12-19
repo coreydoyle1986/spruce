@@ -1,0 +1,83 @@
+{% extends "base.html" %}
+{% block title %}Proposals · Keeper{% endblock %}
+{% block body %}
+<section class="intro">
+  <h1>Proposals</h1>
+  <p class="lead">Nothing here has been copied until you approve it. Approval writes a new file under the output folder and checks the SHA-256.</p>
+</section>
+<form class="filters" method="get" action="/proposals">
+  <label>Status
+    <select name="status">
+      {% for option in ['pending', 'approved', 'applied', 'rejected', ''] %}
+      <option value="{{ option }}" {% if option == status %}selected{% endif %}>{{ option or 'All' }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>Type
+    <select name="type">
+      {% for option in ['', 'photo', 'movie', 'tv', 'video', 'document', 'subtitle', 'other'] %}
+      <option value="{{ option }}" {% if option == type %}selected{% endif %}>{{ option or 'All types' }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>Confidence
+    <select name="confidence">
+      {% for option in ['', 'high', 'review'] %}
+      <option value="{{ option }}" {% if option == confidence %}selected{% endif %}>{{ option or 'Any' }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>Duplicates
+    <select name="dupes">
+      {% for option, label in [['', 'Any'], ['exact', 'Exact'], ['near', 'Similar'], ['any', 'In a group'], ['none', 'Not a duplicate']] %}
+      <option value="{{ option }}" {% if option == dupes %}selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label class="check"><input type="checkbox" name="needs" value="1" {% if needs %}checked{% endif %}> Needs review</label>
+  <button type="submit">Filter</button>
+</form>
+<p class="meta">{{ total }} in this view.</p>
+{% if rows %}
+<form method="post" action="/proposals/bulk" class="stack">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="status" value="{{ status }}">
+  <input type="hidden" name="type" value="{{ type }}">
+  <input type="hidden" name="confidence" value="{{ confidence }}">
+  <input type="hidden" name="dupes" value="{{ dupes }}">
+  {% if needs %}<input type="hidden" name="needs" value="1">{% endif %}
+  <ul class="cards">
+    {% for row in rows %}
+    <li class="{{ row.confidence }}">
+      <label class="check pick"><input type="checkbox" name="proposal_id" value="{{ row.id }}"> Select</label>
+      {% if row.sha256 %}<img class="thumb" src="/files/{{ row.file_id }}/thumbnail" alt="">{% endif %}
+      <p class="badges">
+        <span class="badge">{{ row.status }}</span>
+        <span class="badge">{{ row.confidence }}</span>
+        <span class="badge">{{ row.media_type }}</span>
+      </p>
+      <h2><a href="/proposals/{{ row.id }}">{{ row.relative_path }}</a></h2>
+      <p class="arrow">{{ row.dest_relative_path }}</p>
+      <p>{{ row.reason }}</p>
+      {% if row.description %}<p class="meta">{{ row.description }}</p>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  <div class="bulk-bar">
+    <label class="check"><input type="checkbox" name="all_filter" value="1"> Everything in this filter (up to 500)</label>
+    <button type="submit" name="action" value="approve">Approve selected</button>
+    <button class="secondary" type="submit" name="action" value="reject">Reject selected</button>
+    <button class="danger" type="submit" name="action" value="undo">Undo selected</button>
+  </div>
+</form>
+{% else %}
+<p class="meta">Nothing in this view.</p>
+{% endif %}
+{% if pages > 1 %}
+<p class="pager">
+  {% if page > 1 %}<a href="/proposals?status={{ status }}&type={{ type }}&confidence={{ confidence }}&dupes={{ dupes }}{% if needs %}&needs=1{% endif %}&page={{ page - 1 }}">Previous</a>{% endif %}
+  <span>Page {{ page }} of {{ pages }}</span>
+  {% if page < pages %}<a href="/proposals?status={{ status }}&type={{ type }}&confidence={{ confidence }}&dupes={{ dupes }}{% if needs %}&needs=1{% endif %}&page={{ page + 1 }}">Next</a>{% endif %}
+</p>
+{% endif %}
+{% endblock %}

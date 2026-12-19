@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}Confirm look-alikes · Spruce{% endblock %}
+{% block content %}
+<h1>Move these photos to trash?</h1>
+<p>The photos you did not keep will move to trash. You can undo that from History.</p>
+{% if not trash %}
+<p class="card">Nothing to remove. Kept photos stay.</p>
+{% endif %}
+<ul>
+  {% for item in trash %}
+  <li class="path">{{ item.relative_path }}</li>
+  {% endfor %}
+</ul>
+<form method="post" action="/library/photos/lookalikes">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="confirm" value="yes">
+  {% for item in kept %}
+  <input type="hidden" name="keep" value="{{ item }}">
+  {% endfor %}
+  <button type="submit">Move to trash</button>
+</form>
+<p><a href="/cleanup?kind=photo">Back to Photos</a></p>
+{% endblock %}

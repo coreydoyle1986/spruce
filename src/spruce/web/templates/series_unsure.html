@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}Unsure series · Spruce{% endblock %}
+{% block content %}
+<h1>Unsure series</h1>
+<p class="muted">These books were not given a series. Use folder series writes the folder name and the number you confirm.</p>
+{% if not items %}
+<p class="card">No unsure books from the last scan.</p>
+{% endif %}
+{% for item in items %}
+<article class="card">
+  <p class="path">{{ item.relative }}</p>
+  <p>{{ item.reason }}</p>
+  <form method="post" action="/library/series-unsure/apply">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="relative" value="{{ item.relative }}">
+    <label>Number
+      <input name="index" value="{{ item.index }}" inputmode="decimal" maxlength="8" aria-label="Series number for {{ item.relative }}">
+    </label>
+    <button type="submit">Use folder series</button>
+  </form>
+</article>
+{% endfor %}
+<p><a href="/cleanup?kind=book">Back to Books</a></p>
+{% endblock %}

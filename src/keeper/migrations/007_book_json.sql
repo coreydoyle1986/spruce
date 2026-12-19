@@ -1,0 +1,1 @@
+ALTER TABLE proposals ADD COLUMN book_json TEXT NOT NULL DEFAULT '';

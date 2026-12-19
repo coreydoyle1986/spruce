@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}Subtitle folders · Spruce{% endblock %}
+{% block content %}
+<h1>Old subtitle folders</h1>
+<p class="muted">Leftover subtitle folders can be moved after you confirm.</p>
+<form method="post" action="/library/move-subs">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="confirm" value="yes">
+  <button type="submit">Move subtitle folders</button>
+</form>
+<p><a href="/cleanup?kind=movie">Back to Movies</a></p>
+{% endblock %}

@@ -1,0 +1,36 @@
+<div class="actions">
+  {% if row is defined %}
+    {% set item = row %}
+  {% else %}
+    {% set item = proposal %}
+  {% endif %}
+  {% if item.status == 'pending' %}
+  <form method="post" action="/proposals/{{ item.id }}/approve">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button type="submit">Approve and copy</button>
+  </form>
+  <form method="post" action="/proposals/{{ item.id }}/reject">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button class="secondary" type="submit">Reject</button>
+  </form>
+  {% elif item.status == 'approved' %}
+  <form method="post" action="/proposals/{{ item.id }}/apply">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button type="submit">Try the copy again</button>
+  </form>
+  <form method="post" action="/proposals/{{ item.id }}/undo">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button class="secondary" type="submit">Undo approval</button>
+  </form>
+  {% elif item.status == 'applied' %}
+  <form method="post" action="/proposals/{{ item.id }}/undo">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button class="danger" type="submit">Remove the copy</button>
+  </form>
+  {% elif item.status == 'rejected' %}
+  <form method="post" action="/proposals/{{ item.id }}/reopen">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button class="secondary" type="submit">Reopen</button>
+  </form>
+  {% endif %}
+</div>

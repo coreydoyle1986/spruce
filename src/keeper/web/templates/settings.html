@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}Learning · Keeper{% endblock %}
+{% block body %}
+<section class="intro">
+  <h1>What Keeper has learned</h1>
+  <p class="lead">These notes stay in this library's database. They are added to later caption requests so new names can follow your choices. Clearing them does not change any files.</p>
+</section>
+<h2>Rules</h2>
+{% if learning.rules %}
+<ul class="log">
+  {% for rule in learning.rules %}
+  <li>{{ rule.rule }}</li>
+  {% endfor %}
+</ul>
+{% else %}
+<p class="meta">No rules yet. Approve, edit, or reject a few names and Keeper will keep the pattern.</p>
+{% endif %}
+<h2>Recent choices</h2>
+{% if learning.examples %}
+<ul class="log">
+  {% for item in learning.examples %}
+  <li><span>{{ item.outcome }}</span> {{ item.suggested_name or '—' }} → {{ item.chosen_name or '—' }} <span class="meta">{{ item.created_at }}</span></li>
+  {% endfor %}
+</ul>
+{% else %}
+<p class="meta">No choices recorded yet.</p>
+{% endif %}
+<form method="post" action="/settings/clear">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <button class="danger" type="submit">Clear what it learned</button>
+</form>
+{% endblock %}

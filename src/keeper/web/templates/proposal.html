@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block title %}Proposal · Keeper{% endblock %}
+{% block body %}
+<article class="card {{ proposal.confidence }}">
+  <p class="badges">
+    <span class="badge">{{ proposal.status }}</span>
+    <span class="badge">{{ proposal.confidence }}</span>
+    <span class="badge">{{ proposal.media_type }}</span>
+  </p>
+  <img class="thumb" src="/files/{{ proposal.file_id }}/thumbnail" alt="">
+  <h1>{{ proposal.relative_path }}</h1>
+  <p class="arrow">{{ proposal.dest_relative_path }}</p>
+  <p>{{ proposal.reason }}</p>
+  {% if proposal.description %}<p>{{ proposal.description }}</p>{% endif %}
+  <p class="meta">SHA-256 {{ proposal.sha256 }}</p>
+  <p class="meta">{{ proposal.size_bytes|filesize }}{% if proposal.exif_datetime %} · camera date {{ proposal.exif_datetime }}{% endif %}</p>
+  {% if proposal.suggested_name %}<p class="meta">Worker suggested {{ proposal.suggested_name }} via {{ proposal.caption_model }}{% if proposal.caption_confidence is not none %} · confidence {{ '%.0f'|format(proposal.caption_confidence * 100) }}%{% endif %}.</p>{% endif %}
+  {% if proposal.caption_tags %}<p class="meta">Tags: {{ proposal.caption_tags }}</p>{% endif %}
+  {% if proposal.detected_text %}<p class="meta">Text in the image: {{ proposal.detected_text }}</p>{% endif %}
+  {% if proposal.status == 'pending' %}
+  <form method="post" action="/proposals/{{ proposal.id }}/rename" class="stack">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label for="filename">Use a different filename</label>
+    <input id="filename" name="filename" value="{{ proposal.suggested_name or '' }}" maxlength="80" required>
+    <button class="secondary" type="submit">Save filename</button>
+  </form>
+  {% endif %}
+  {% include "actions.html" %}
+</article>
+<section>
+  <h2>History</h2>
+  {% if events %}
+  <ul class="log">
+    {% for event in events %}
+    <li><span>{{ event.at }}</span> {{ event.action }} <span class="meta">{{ event.actor }}</span></li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="meta">No recorded actions for this proposal yet.</p>
+  {% endif %}
+</section>
+<p><a href="/proposals">Back to proposals</a></p>
+{% endblock %}

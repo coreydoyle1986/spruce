@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>{% block title %}Keeper{% endblock %}</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/app.css">
+  {% if refresh %}<meta http-equiv="refresh" content="3">{% endif %}
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <a class="mark" href="/">Keeper</a>
+      <p class="tag">{{ household_name }} · originals stay where they are</p>
+    </div>
+    {% if signed_in %}
+    <nav>
+      <a href="/">Home</a>
+      <a href="/inventory">Files</a>
+      <a href="/duplicates">Duplicates</a>
+      <a href="/proposals">Proposals</a>
+      <a href="/settings">Learning</a>
+      <form method="post" action="/logout">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <button class="text" type="submit">Log out</button>
+      </form>
+    </nav>
+    {% endif %}
+  </header>
+  <main>
+    {% if notice %}<p class="banner good">{{ notice }}</p>{% endif %}
+    {% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
+    {% block body %}{% endblock %}
+  </main>
+  <footer>
+    <p>Keeper {{ version }} · {{ channel }} channel · this page is only for your home network.</p>
+  </footer>
+</body>
+</html>

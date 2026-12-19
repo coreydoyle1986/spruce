@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}Sign in · Keeper{% endblock %}
+{% block body %}
+<section class="narrow">
+  <h1>Sign in</h1>
+  <p class="lead">Enter the dashboard token from the NAS environment file. The worker token will not open this page.</p>
+  <form method="post" action="/login" class="stack">
+    <input type="hidden" name="csrf" value="{{ login_csrf }}">
+    <label for="token">Dashboard token</label>
+    <input id="token" name="token" type="password" autocomplete="current-password" required>
+    <button type="submit">Open the dashboard</button>
+  </form>
+</section>
+{% endblock %}

@@ -1,0 +1,16 @@
+<section class="card progress" id="progress" data-running="{{ '1' if progress and progress.running else '0' }}" {% if progress and progress.running %}data-open-job data-job-meter{% endif %} {% if not progress or not progress.running %}hidden{% endif %}>
+  <div class="row split">
+    <strong data-stage>{{ progress.stage if progress else '' }}</strong>
+    <span class="muted" data-elapsed>{% if progress and progress.running %}Started {{ progress.elapsed }}{% endif %}</span>
+  </div>
+  <p class="path muted" data-current>{{ progress.current if progress else '' }}</p>
+  <progress class="bar meter-fill" data-bar max="100" value="{{ progress.percent if progress else 0 }}"></progress>
+  <div class="row split">
+    <span data-count>{{ progress.done if progress else 0 }} / {{ progress.total if progress else 0 }}</span>
+    <form method="post" action="/progress/cancel">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="next" value="{{ request.url.path }}{% if request.url.query %}?{{ request.url.query }}{% endif %}">
+      <button class="secondary" type="submit">Cancel</button>
+    </form>
+  </div>
+</section>

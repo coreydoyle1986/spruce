@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}Confirm · Keeper{% endblock %}
+{% block body %}
+<section class="narrow">
+  <h1>{{ verb }} {{ count }} proposal{{ 's' if count != 1 else '' }}?</h1>
+  {% if action == 'approve' %}
+  <p>Each file is copied on its own. A copy is kept only when its SHA-256 matches the original. Nothing in the original library is changed.</p>
+  {% elif action == 'reject' %}
+  <p>Rejecting writes nothing. You can reopen a proposal later.</p>
+  {% else %}
+  <p>Undo removes copies that still match the recorded hash. Originals stay where they are.</p>
+  {% endif %}
+  <form method="post" action="/proposals/bulk/commit" class="stack">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="nonce" value="{{ nonce }}">
+    <button type="submit">{{ verb }} {{ count }}</button>
+  </form>
+  <p><a href="/proposals?status={{ status }}">Cancel</a></p>
+</section>
+{% endblock %}

@@ -1,0 +1,2 @@
+ALTER TABLE files ADD COLUMN exif_lat REAL;
+ALTER TABLE files ADD COLUMN exif_lon REAL;

@@ -1,0 +1,122 @@
+{% extends "base.html" %}
+{% block title %}Dupes · Spruce{% endblock %}
+{% block content %}
+<h1>Dupes</h1>
+<p class="muted">Same bytes are not proof two files are the same work. SHA-256 marks an exact copy. Compare the files, then keep the one you want. The other file goes to trash and can be undone.</p>
+<div class="tabs row">
+  <a class="{% if not kind %}active{% endif %}" href="/dupes">All</a>
+  {% for key, label in kinds.items() %}
+  <a class="{% if kind == key %}active{% endif %}" href="/dupes?kind={{ key }}">{{ label }}</a>
+  {% endfor %}
+</div>
+<form class="spaced" method="post" action="/dupes/scan">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="kind" value="{{ kind }}">
+  <input type="hidden" name="next" value="/dupes{% if kind %}?kind={{ kind }}{% endif %}">
+  <button type="submit">Scan</button>
+</form>
+{% if not cards and not lookalikes %}
+<p class="card">No duplicates waiting. Scan to compare files across the libraries.</p>
+{% endif %}
+{% for item in cards %}
+<article class="card dupe-row">
+  <div class="dup-compare">
+    <p>
+      <strong>Incoming file</strong><br>
+      {% if item.file_id %}<a href="/library/files/{{ item.file_id }}/preview"><img src="/library/files/{{ item.file_id }}/thumbnail" alt="Preview of {{ item.incoming_path }}"></a><br>{% endif %}
+      <span class="path">{{ item.incoming_path }}</span><br>{{ item.incoming_size }} · {{ item.incoming_when }}{% if item.incoming_dims %} · {{ item.incoming_dims }}{% endif %}
+    </p>
+    <p>
+      <strong>Existing file</strong><br>
+      {% if item.keep_id %}<a href="/library/files/{{ item.keep_id }}/preview"><img src="/library/files/{{ item.keep_id }}/thumbnail" alt="Preview of {{ item.existing_path }}"></a><br>{% endif %}
+      <span class="path">{{ item.existing_path }}</span><br>{{ item.existing_size }} · {{ item.existing_when }}{% if item.existing_dims %} · {{ item.existing_dims }}{% endif %}
+    </p>
+  </div>
+  <div class="row">
+    {% if item.proposal_id %}
+    <form method="post" action="/dupes/resolve">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="proposal_id" value="{{ item.proposal_id }}">
+      <input type="hidden" name="kind" value="{{ kind }}">
+      <input type="hidden" name="action" value="incoming">
+      <button type="submit">Keep incoming</button>
+    </form>
+    <form method="post" action="/dupes/resolve">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="proposal_id" value="{{ item.proposal_id }}">
+      <input type="hidden" name="kind" value="{{ kind }}">
+      <input type="hidden" name="action" value="existing">
+      <button class="secondary" type="submit">Keep existing</button>
+    </form>
+    <form method="post" action="/dupes/resolve">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="proposal_id" value="{{ item.proposal_id }}">
+      <input type="hidden" name="kind" value="{{ kind }}">
+      <input type="hidden" name="action" value="trash">
+      <button class="danger" type="submit">Trash duplicate</button>
+    </form>
+    {% else %}
+    <form method="post" action="/dupes/resolve">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="file_id" value="{{ item.file_id }}">
+      <input type="hidden" name="keep_id" value="{{ item.keep_id }}">
+      <input type="hidden" name="kind" value="{{ kind }}">
+      <input type="hidden" name="action" value="incoming">
+      <button type="submit">Keep incoming</button>
+    </form>
+    <form method="post" action="/dupes/resolve">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="file_id" value="{{ item.file_id }}">
+      <input type="hidden" name="keep_id" value="{{ item.keep_id }}">
+      <input type="hidden" name="kind" value="{{ kind }}">
+      <input type="hidden" name="action" value="existing">
+      <button class="secondary" type="submit">Keep existing</button>
+    </form>
+    <form method="post" action="/dupes/resolve">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="file_id" value="{{ item.file_id }}">
+      <input type="hidden" name="keep_id" value="{{ item.keep_id }}">
+      <input type="hidden" name="kind" value="{{ kind }}">
+      <input type="hidden" name="action" value="trash">
+      <button class="danger" type="submit">Trash duplicate</button>
+    </form>
+    {% endif %}
+  </div>
+</article>
+{% endfor %}
+{% if lookalikes %}
+<section class="lookalikes">
+  <h2>Look-alikes</h2>
+  <p class="muted">These photos look alike but are not the same file.</p>
+  <form method="post" action="/library/photos/lookalikes">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    {% for item in lookalikes %}
+    <article class="card">
+      <p>Group {{ loop.index }} of {{ lookalikes|length }}</p>
+      <p class="muted">Keep both</p>
+      <div class="alike-row">
+        {% for member in item.members %}
+        <div class="alike-photo">
+          <a href="/library/files/{{ member.file_id }}/preview" data-open-compare data-src="/library/files/{{ member.file_id }}/compare">
+            <img src="/library/files/{{ member.file_id }}/thumbnail" alt="Preview of {{ member.relative_path }}">
+          </a>
+          <p class="path">{{ member.relative_path }}</p>
+          <p class="muted">{{ member.size_label }} · {{ member.when_label }} · {{ member.dimension_label }}</p>
+          <label class="row check"><input type="checkbox" name="keep" value="{{ item.group.id }}:{{ member.file_id }}"> Keep</label>
+        </div>
+        {% endfor %}
+      </div>
+    </article>
+    {% endfor %}
+    <button type="submit" {% if not photos_deletes %}disabled{% endif %}>Apply choices</button>
+  </form>
+</section>
+{% endif %}
+{% if pages > 1 %}
+<p class="row">
+  {% if page > 1 %}<a href="/dupes?{% if kind %}kind={{ kind }}&{% endif %}page={{ page - 1 }}">Previous</a>{% endif %}
+  <span class="muted">Page {{ page }} of {{ pages }} · {{ total }} items</span>
+  {% if page < pages %}<a href="/dupes?{% if kind %}kind={{ kind }}&{% endif %}page={{ page + 1 }}">Next</a>{% endif %}
+</p>
+{% endif %}
+{% endblock %}

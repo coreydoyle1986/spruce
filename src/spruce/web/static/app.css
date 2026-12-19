@@ -1,0 +1,77 @@
+:root {
+  --canvas: #F7FAF8;
+  --card: #FFFFFF;
+  --border: #DCE6E0;
+  --ink: #1B2420;
+  --muted: #5C6B64;
+  --spruce: #164636;
+  --spruce-2: #1E5B45;
+  --mint: #2FB379;
+  --danger: #8C3A32;
+  --shadow: 0 10px 30px rgba(22, 70, 54, 0.06);
+}
+[data-theme="dark"] {
+  --canvas: #0E1512;
+  --card: #15201B;
+  --border: #24352D;
+  --ink: #E7F2EC;
+  --muted: #9BB0A6;
+  --spruce: #34B37E;
+  --spruce-2: #2FB379;
+  --mint: #34B37E;
+  --danger: #E08A80;
+  --shadow: none;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--canvas); color: var(--ink); font-family: "Segoe UI", "Helvetica Neue", Arial, sans-serif; }
+a { color: var(--spruce); }
+.shell { display: grid; grid-template-columns: 220px 1fr; min-height: 100vh; }
+.nav { padding: 28px 20px; border-right: 1px solid var(--border); background: var(--card); }
+.brand { display: flex; align-items: center; gap: 10px; text-decoration: none; color: var(--ink); font-weight: 700; font-size: 1.4rem; letter-spacing: -0.03em; }
+.brand img, .brand svg { width: 36px; height: 36px; }
+.nav a.item { display: block; margin-top: 10px; padding: 10px 12px; border-radius: 10px; text-decoration: none; color: var(--ink); }
+.nav a.item.active, .nav a.item:hover { background: color-mix(in srgb, var(--mint) 16%, transparent); }
+.main { padding: 28px; }
+.top { display: flex; justify-content: space-between; gap: 12px; align-items: center; margin-bottom: 20px; }
+h1 { margin: 0; font-size: 1.8rem; letter-spacing: -0.03em; }
+.muted { color: var(--muted); }
+.card { background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 16px; box-shadow: var(--shadow); margin-bottom: 12px; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.row form { margin: 0; }
+.tabs a, .pills a { padding: 8px 12px; border-radius: 999px; border: 1px solid var(--border); text-decoration: none; color: var(--ink); background: var(--card); }
+.tabs a.active, .pills a.active { background: var(--spruce); color: white; border-color: var(--spruce); }
+button, .button { background: var(--spruce); color: white; border: 0; border-radius: 10px; padding: 10px 14px; font: inherit; cursor: pointer; }
+button.secondary, .button.secondary { background: transparent; color: var(--ink); border: 1px solid var(--border); }
+button.danger { background: var(--danger); }
+button:disabled { opacity: 0.6; cursor: wait; }
+input, select { width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--canvas); color: var(--ink); font: inherit; }
+label { display: block; margin: 10px 0 4px; }
+.notice { background: color-mix(in srgb, var(--mint) 16%, var(--card)); }
+.error { background: color-mix(in srgb, var(--danger) 14%, var(--card)); }
+.dup-compare { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.progress { position: sticky; top: 12px; z-index: 2; }
+.spaced { margin: 16px 0; }
+.stacked { margin-top: 8px; }
+.split { justify-content: space-between; }
+input.check, label.check input { width: auto; }
+progress.bar { width: 100%; height: 8px; border: 0; border-radius: 99px; overflow: hidden; background: var(--border); }
+progress.bar::-webkit-progress-bar { background: var(--border); }
+progress.bar::-webkit-progress-value { background: var(--mint); }
+progress.bar::-moz-progress-bar { background: var(--mint); }
+.version-badge { margin-top: 16px; }
+.dupe-row { display: flex; flex-direction: column; flex-wrap: wrap; overflow-x: hidden; }
+.dupe-row .dup-compare { width: 100%; }
+.dupe-row img, .alike-photo img { width: 100%; height: auto; max-height: 60vh; object-fit: contain; display: block; }
+.alike-photo { flex: 1 1 16rem; min-width: 0; display: grid; gap: 0.2rem; }
+.alike-row { display: flex; flex-wrap: wrap; gap: 12px; }
+.auth { max-width: 420px; margin: 8vh auto; padding: 24px; }
+.mobile-toggle { display: none; }
+.path { word-break: break-all; }
+@media (max-width: 800px) {
+  .shell { grid-template-columns: 1fr; }
+  .nav { display: none; border-right: 0; border-bottom: 1px solid var(--border); }
+  .nav.open { display: block; }
+  .mobile-toggle { display: inline-flex; }
+  .dup-compare { grid-template-columns: 1fr; }
+  .main { padding: 16px; }
+}

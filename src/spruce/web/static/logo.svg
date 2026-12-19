@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 360" role="img" aria-label="spruce">
+  <polygon points="92,46 104,34 116,46 104,58" fill="#7ED9A8"/>
+  <polygon points="160,28 108,108 132,108 160,78" fill="#164636"/>
+  <polygon points="160,28 212,108 188,108 160,78" fill="#2FB379"/>
+  <polygon points="132,108 78,168 112,168 160,128 160,78" fill="#164636"/>
+  <polygon points="188,108 242,168 208,168 160,128 160,78" fill="#2FB379"/>
+  <polygon points="112,168 52,232 98,232 160,188 160,128" fill="#12382C"/>
+  <polygon points="208,168 268,232 222,232 160,188 160,128" fill="#27A56E"/>
+  <polygon points="98,232 28,292 118,292 160,248 160,188" fill="#164636"/>
+  <polygon points="222,232 292,292 202,292 160,248 160,188" fill="#2FB379"/>
+  <polygon points="118,292 160,248 202,292 176,292 160,272 144,292" fill="#F7FAF8"/>
+  <text x="160" y="338" text-anchor="middle" font-family="Segoe UI, Helvetica Neue, Arial, sans-serif" font-size="54" font-weight="700" letter-spacing="-1.5" fill="#1B2420">spruce</text>
+</svg>

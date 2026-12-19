@@ -1,0 +1,1 @@
+ALTER TABLE apply_batches ADD COLUMN detail TEXT NOT NULL DEFAULT '';

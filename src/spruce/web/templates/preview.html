@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}Preview · Spruce{% endblock %}
+{% block content %}
+<p class="muted">Library</p>
+{% if missing %}
+<h1>No preview</h1>
+<p>That file is not in the library.</p>
+{% else %}
+<h1>{{ name }}</h1>
+<p>Preview only. Your original photo is unchanged.</p>
+<p><a href="/cleanup?kind=photo">Back to Photos</a></p>
+<p><img src="/library/files/{{ file_id }}/thumbnail" alt="Preview of {{ name }}"></p>
+<p class="path">{{ path }}</p>
+<p>{{ size_label }} · {{ when_label }} · {{ dimension_label }}</p>
+{% endif %}
+{% endblock %}

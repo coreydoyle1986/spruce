@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% block title %}Home · Keeper{% endblock %}
+{% block body %}
+<section class="intro">
+  <h1>Library</h1>
+  <p class="lead">Keeper reads the original folders and waits. Approving a proposal makes a new copy in the output folder and checks that the copy still matches the original.</p>
+</section>
+{% if scan and scan.status == 'running' %}
+<p class="banner warn">A scan is running. Seen {{ scan.files_seen }} files so far.</p>
+{% elif scan and scan.status == 'failed' %}
+<p class="banner bad">The last scan failed. The originals were not changed.</p>
+{% elif scan and scan.status == 'interrupted' %}
+<p class="banner warn">The last scan stopped early. Start it again when you are ready.</p>
+{% endif %}
+<form method="post" action="/scans">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <button type="submit">Scan the library</button>
+</form>
+<ul class="stats">
+  <li><strong>{{ counts.files }}</strong><span>files indexed</span></li>
+  <li><strong>{{ counts.duplicates.get('exact', 0) }}</strong><span>exact duplicate groups</span></li>
+  <li><strong>{{ counts.duplicates.get('near', 0) }}</strong><span>similar photo groups</span></li>
+  <li><strong>{{ counts.proposals.get('pending', 0) }}</strong><span>waiting for you</span></li>
+  <li><strong>{{ counts.proposals.get('applied', 0) }}</strong><span>copies verified</span></li>
+  <li><strong>{{ counts.jobs.get('queued', 0) }}</strong><span>caption jobs queued</span></li>
+</ul>
+{% if scan and scan.finished_at %}
+<p class="meta">Last scan {{ scan.status }} at {{ scan.finished_at }}.</p>
+{% elif not scan %}
+<p class="meta">Nothing has been scanned yet.</p>
+{% endif %}
+<section>
+  <h2>Backups</h2>
+  {% if backup %}
+  <p>Last backup {{ backup.last_backup_at }} ({{ backup.last_backup_name }}). {{ backup.daily_count }} daily copies are kept, and {{ backup.weekly_count }} weekly copies.</p>
+  {% if backup.last_restore_ok %}
+  <p class="banner good">The newest backup was restored into a temporary file and passed its integrity check at {{ backup.last_restore_check_at }}. The live database was not replaced.</p>
+  {% else %}
+  <p class="banner bad">The last restore check did not pass. The live database was left as it is.</p>
+  {% endif %}
+  {% else %}
+  <p class="meta">No backup has been recorded yet. The nightly job writes one into the data folder and checks that it opens.</p>
+  {% endif %}
+</section>
+<section>
+  <h2>Recent activity</h2>
+  {% if audit %}
+  <ul class="log">
+    {% for event in audit %}
+    <li><span>{{ event.at }}</span> {{ event.action }}</li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="meta">No activity yet.</p>
+  {% endif %}
+</section>
+{% endblock %}

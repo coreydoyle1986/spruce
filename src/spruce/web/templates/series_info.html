@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Series info · Spruce{% endblock %}
+{% block content %}
+<h1>Write series info to EPUBs?</h1>
+<p class="muted">This writes the series into each EPUB that already sits in a series folder and does not have it yet.</p>
+{% if not jobs %}
+<p class="card">No series folders to update.</p>
+{% endif %}
+{% for job in jobs %}
+<article class="card">
+  <p>{{ job.relative }} — {{ job.series }}{% if job.index %} #{{ job.index }}{% endif %}</p>
+  {% if job.reason %}<p>{{ job.reason }}</p>{% endif %}
+  {% if job.state == "unsure" %}
+  <form method="post" action="/library/series-unsure/apply">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="relative" value="{{ job.relative }}">
+    <input type="hidden" name="next" value="preview">
+    <label>Number
+      <input name="index" value="{{ job.index }}" inputmode="decimal" maxlength="8" aria-label="Series number for {{ job.relative }}">
+    </label>
+    <button type="submit">Use folder series</button>
+  </form>
+  {% endif %}
+</article>
+{% endfor %}
+<p><a href="/cleanup?kind=book">Back to Books</a></p>
+{% endblock %}

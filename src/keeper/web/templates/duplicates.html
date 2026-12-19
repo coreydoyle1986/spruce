@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}Duplicates · Keeper{% endblock %}
+{% block body %}
+<section class="intro">
+  <h1>Duplicates</h1>
+  <p class="lead">Exact groups are the same bytes. Similar groups only look alike. Keeper will not delete either kind. You decide which copies, if any, belong in the output folder.</p>
+</section>
+{% if groups %}
+<ul class="cards">
+  {% for item in groups %}
+  <li>
+    <p class="badges">
+      {% if item.group.kind == 'exact' %}
+      <span class="badge">Same bytes</span>
+      {% else %}
+      <span class="badge warn">Looks similar</span>
+      {% endif %}
+    </p>
+    <p>{{ item.group.detail }}</p>
+    <ul class="members">
+      {% for member in item.members %}
+      <li>
+        <img class="thumb" src="/files/{{ member.file_id }}/thumbnail" alt="">
+        {{ member.relative_path }}
+        <span class="meta">{{ member.size_bytes|filesize }}{% if member.hamming is not none %} · distance {{ member.hamming }}{% endif %}</span>
+      </li>
+      {% endfor %}
+    </ul>
+  </li>
+  {% endfor %}
+</ul>
+{% else %}
+<p class="meta">No duplicate groups yet. Scan the library from Home.</p>
+{% endif %}
+{% endblock %}

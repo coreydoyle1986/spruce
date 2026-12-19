@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block title %}Files · Keeper{% endblock %}
+{% block body %}
+<section class="intro">
+  <h1>Files</h1>
+  <p class="lead">{{ total }} indexed file{% if total != 1 %}s{% endif %}. This list is a reading of the library, not a set of changes.</p>
+</section>
+<form class="filters" method="get" action="/inventory">
+  <label for="q">Path</label>
+  <input id="q" name="q" value="{{ q }}" maxlength="200">
+  <label for="type">Type</label>
+  <select id="type" name="type">
+    {% for option in ['', 'photo', 'movie', 'tv', 'video', 'document', 'subtitle', 'other'] %}
+    <option value="{{ option }}" {% if option == media_type %}selected{% endif %}>{{ option or 'All types' }}</option>
+    {% endfor %}
+  </select>
+  <button type="submit">Filter</button>
+</form>
+{% if rows %}
+<ul class="cards">
+  {% for row in rows %}
+  <li>
+    <h2>{{ row.relative_path }}</h2>
+    <p class="meta">{{ row.media_type }} · {{ row.size_bytes|filesize }} · {{ row.sha256|short_hash }}</p>
+    {% if row.exif_datetime %}<p class="meta">Camera date {{ row.exif_datetime }}{% if row.exif_make %} · {{ row.exif_make }} {{ row.exif_model or '' }}{% endif %}</p>{% endif %}
+    {% if row.description %}<p>{{ row.description }}</p>{% endif %}
+    <p class="badges">
+      {% if row.exact_dupe %}<span class="badge">Exact duplicate</span>{% endif %}
+      {% if row.near_dupe %}<span class="badge warn">Looks similar</span>{% endif %}
+    </p>
+  </li>
+  {% endfor %}
+</ul>
+{% else %}
+<p class="meta">No files match this filter. Run a scan from Home if the library is still empty.</p>
+{% endif %}
+{% if pages > 1 %}
+<p class="pager">
+  {% if page > 1 %}<a href="/inventory?page={{ page - 1 }}&q={{ q|urlencode }}&type={{ media_type }}">Previous</a>{% endif %}
+  <span>Page {{ page }} of {{ pages }}</span>
+  {% if page < pages %}<a href="/inventory?page={{ page + 1 }}&q={{ q|urlencode }}&type={{ media_type }}">Next</a>{% endif %}
+</p>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,107 @@
+# Spruce. Set SPRUCE_BIND_ADDR to the NAS LAN address.
+# Do not use 0.0.0.0. Do not forward port 8490 on the router.
+# Existing Doyle libraries can stay at /volume1/Plex/... and /volume1/Kobo.
+
+x-movies: &movies "${SPRUCE_LIBRARY_MOVIES_HOST:-${KEEPER_LIBRARY_MOVIES_HOST:-./sample-library}}:/libraries/movies:${SPRUCE_LIBRARY_MOVIES_MOUNT:-rw}"
+x-tv: &tv "${SPRUCE_LIBRARY_TV_HOST:-${KEEPER_LIBRARY_TV_HOST:-./docker/empty-library}}:/libraries/tv:${SPRUCE_LIBRARY_TV_MOUNT:-rw}"
+x-photos: &photos "${SPRUCE_LIBRARY_PHOTOS_HOST:-${KEEPER_LIBRARY_PHOTOS_HOST:-./docker/empty-library}}:/libraries/photos:${SPRUCE_LIBRARY_PHOTOS_MOUNT:-rw}"
+x-books: &books "${SPRUCE_LIBRARY_BOOKS_HOST:-${KEEPER_LIBRARY_BOOKS_HOST:-./docker/empty-library}}:/libraries/books:${SPRUCE_LIBRARY_BOOKS_MOUNT:-rw}"
+x-music: &music "${SPRUCE_LIBRARY_MUSIC_HOST:-${KEEPER_LIBRARY_MUSIC_HOST:-./docker/empty-library}}:/libraries/music:${SPRUCE_LIBRARY_MUSIC_MOUNT:-rw}"
+x-audiobooks: &audiobooks "${SPRUCE_LIBRARY_AUDIOBOOKS_HOST:-${KEEPER_LIBRARY_AUDIOBOOKS_HOST:-./docker/empty-library}}:/libraries/audiobooks:${SPRUCE_LIBRARY_AUDIOBOOKS_MOUNT:-rw}"
+
+services:
+  spruce:
+    image: spruce:1.0.0
+    build:
+      context: .
+    env_file:
+      - .env
+    environment:
+      SPRUCE_DATA_DIR: /data
+      SPRUCE_LISTEN_HOST: 0.0.0.0
+      SPRUCE_ALLOW_CONTAINER_BIND: "1"
+      SPRUCE_BIND_ADDR: ${SPRUCE_BIND_ADDR:-127.0.0.1}
+      SPRUCE_PORT: "8490"
+      KEEPER_LIBRARIES: "1"
+      KEEPER_LIBRARY_ROOT: /libraries
+      KEEPER_LIBRARY_MOVIES_ROOT: /libraries/movies
+      KEEPER_LIBRARY_TV_ROOT: /libraries/tv
+      KEEPER_LIBRARY_PHOTOS_ROOT: /libraries/photos
+      KEEPER_LIBRARY_BOOKS_ROOT: /libraries/books
+      KEEPER_LIBRARY_MUSIC_ROOT: /libraries/music
+      KEEPER_LIBRARY_AUDIOBOOKS_ROOT: /libraries/audiobooks
+      KEEPER_LIBRARY_MOVIES_HOST: ${SPRUCE_LIBRARY_MOVIES_HOST:-/volume1/Plex/Movies}
+      KEEPER_LIBRARY_TV_HOST: ${SPRUCE_LIBRARY_TV_HOST:-/volume1/Plex/TV Shows}
+      KEEPER_LIBRARY_PHOTOS_HOST: ${SPRUCE_LIBRARY_PHOTOS_HOST:-/volume1/Plex/Photos}
+      KEEPER_LIBRARY_BOOKS_HOST: ${SPRUCE_LIBRARY_BOOKS_HOST:-/volume1/Kobo}
+      KEEPER_LIBRARY_MUSIC_HOST: ${SPRUCE_LIBRARY_MUSIC_HOST:-/volume1/Plex/Music}
+      KEEPER_LIBRARY_AUDIOBOOKS_HOST: ${SPRUCE_LIBRARY_AUDIOBOOKS_HOST:-/volume1/Plex/Audiobooks}
+      KEEPER_OUTPUT_ROOT: /output
+      KEEPER_DATA_DIR: /data/keeper
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
+    ports:
+      - "${SPRUCE_BIND_ADDR:-127.0.0.1}:${SPRUCE_PORT:-8490}:8490"
+    volumes:
+      - ${SPRUCE_DATA_HOST:-./data}:/data
+      - *movies
+      - *tv
+      - *photos
+      - *books
+      - *music
+      - *audiobooks
+      - ${SPRUCE_OUTPUT_HOST:-./data/output}:/output
+    user: "${PUID:-1000}:${PGID:-1000}"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8490/health', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+
+  spruce-backup:
+    image: spruce:1.0.0
+    env_file:
+      - .env
+    environment:
+      SPRUCE_DATA_DIR: /data
+      SPRUCE_BIND_ADDR: ${SPRUCE_BIND_ADDR:-127.0.0.1}
+      KEEPER_LIBRARIES: "1"
+      KEEPER_LIBRARY_ROOT: /libraries
+      KEEPER_LIBRARY_MOVIES_ROOT: /libraries/movies
+      KEEPER_LIBRARY_TV_ROOT: /libraries/tv
+      KEEPER_LIBRARY_PHOTOS_ROOT: /libraries/photos
+      KEEPER_LIBRARY_BOOKS_ROOT: /libraries/books
+      KEEPER_LIBRARY_MUSIC_ROOT: /libraries/music
+      KEEPER_LIBRARY_AUDIOBOOKS_ROOT: /libraries/audiobooks
+      KEEPER_OUTPUT_ROOT: /output
+      KEEPER_DATA_DIR: /data/keeper
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
+    volumes:
+      - ${SPRUCE_DATA_HOST:-./data}:/data
+      - *movies
+      - *tv
+      - *photos
+      - *books
+      - *music
+      - *audiobooks
+      - ${SPRUCE_OUTPUT_HOST:-./data/output}:/output
+    user: "${PUID:-1000}:${PGID:-1000}"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp
+    command: ["-m", "spruce.backup_loop"]
+    entrypoint: ["python"]
+    restart: unless-stopped

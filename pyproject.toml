@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "spruce"
+version = "1.0.0"
+description = "Self-hosted NAS media library cleanup and duplicate manager."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+  "fastapi==0.115.14",
+  "uvicorn==0.56.0",
+  "jinja2==3.1.6",
+  "python-multipart==0.0.34",
+  "pillow==13.0.0",
+  "pillow-heif==1.9.0",
+  "defusedxml==0.7.1",
+  "httpx==0.29.0",
+  "argon2-cffi==25.1.0",
+  "mutagen==1.47.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest==9.2.0"]
+desktop = ["pystray==0.19.5"]
+
+[project.scripts]
+spruce = "spruce.__main__:main"
+spruce-desktop = "spruce.desktop:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+keeper = ["migrations/*.sql", "web/templates/*.html", "web/static/*"]
+spruce = ["web/templates/*.html", "web/static/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+markers = ["live: calls TMDB when TMDB_API_KEY is set; skipped otherwise"]
