@@ -328,11 +328,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
             ids = ensure_instance(kconn, app.state.keeper)
             library_fix_summary(kconn, ids["library_id"], kind, 0, app.state.keeper)
-            ready_ids = {
-                item["id"]
-                for item in _library_items(_cleanup_cards(kconn, kind, ""), _duplicate_cards(kconn, kind, app.state.keeper), "ready")
-                if item.get("row") == "rename" and item.get("ready")
-            }
+            duplicate_paths = set()
+            for card in _duplicate_cards(kconn, kind, app.state.keeper):
+                duplicate_paths.add(card.get("incoming_path") or "")
+                duplicate_paths.add(card.get("existing_path") or "")
+            ready_ids = set()
+            for item in _cleanup_cards(kconn, kind, "ready"):
+                if not item.get("ready"):
+                    continue
+                reason = str(item.get("reason") or "")
+                if reason.startswith("Quarantine:") or item.get("path") not in duplicate_paths:
+                    ready_ids.add(item["id"])
             rows = []
             for proposal_id in ready_ids:
                 chosen = kconn.execute(
@@ -508,6 +514,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             tmdb_set = bool(get_setting(conn, "tmdb_api_key") or settings.keeper.tmdb_api_key)
             hardcover_set = bool(read_token(app.state.keeper.data_dir) or token_source(app.state.keeper.data_dir))
             backup = read_backup_status(app.state.keeper.data_dir)
+            from keeper.preferences import SUBTITLE_CHOICES, read_preferences
+
+            prefs = read_preferences(app.state.keeper.data_dir)
             return render(
                 request,
                 "settings.html",
@@ -526,6 +535,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     "desktop": settings.desktop,
                     "path_example": _path_example("movies"),
                     "path_examples": {key: _path_example(key) for key in ("movies", "tv", "books", "music", "audiobooks", "photos")},
+                    "subtitle_choices": SUBTITLE_CHOICES,
+                    "subtitle_language": prefs["subtitle_language"],
                 },
             )
         finally:
@@ -557,6 +568,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     saved[key] = {"path": str(checked), "host": str(checked), "writable": writable}
             _write_libraries(app.state.keeper, saved)
             return RedirectResponse("/settings?notice=Library+folders+saved.", status_code=303)
+        finally:
+            conn.close()
+
+    @app.post("/settings/subtitles")
+    async def settings_subtitles(request: Request):
+        form = await request.form()
+        conn = store()
+        try:
+            row, denied = require_user(request, conn)
+            if denied:
+                return denied
+            if not check_csrf(row, form):
+                return HTMLResponse("The page had gone stale. Reload it and try again.", status_code=403)
+            from keeper.preferences import write_preferences
+
+            write_preferences(app.state.keeper.data_dir, {"subtitle_language": str(form.get("subtitle_language") or "en")})
+            return RedirectResponse("/settings?notice=Subtitle+language+saved.", status_code=303)
         finally:
             conn.close()
 
@@ -713,20 +741,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 return denied
             kind = _kind(request.query_params.get("kind") or "movie")
             look = _look(request.query_params.get("look") or "")
-            all_cards = [] if kind == "photo" else _cleanup_cards(kconn, kind, "")
+            all_cards = _cleanup_cards(kconn, kind, "")
             duplicates = _duplicate_cards(kconn, kind, app.state.keeper)
             lookalikes = _lookalike_groups(kconn, app.state.keeper) if kind == "photo" else []
             all_items = _library_items(all_cards, duplicates, "")
-            rename_rows = [item for item in all_items if item.get("row") == "rename"]
-            ready = sum(1 for item in rename_rows if item["ready"])
+            ready = sum(1 for item in all_items if item.get("section") == "Ready to spruce")
+            review = sum(1 for item in all_items if item.get("section") == "Needs review")
+            duplicates_n = sum(1 for item in all_items if item.get("section") == "Duplicates")
             counts = {
-                "all": len(all_items),
+                "all": ready + review + duplicates_n + len(lookalikes),
                 "ready": ready,
-                "review": len(rename_rows) - ready,
-                "duplicates": len(all_items) - len(rename_rows),
+                "review": review + len(lookalikes),
+                "duplicates": duplicates_n,
             }
             items = _library_items(all_cards, duplicates, look)
-            waiting = counts["all"] if kind != "photo" else len(duplicates) + len(lookalikes)
+            waiting = counts["all"]
             page, pages, window = _page(items, request.query_params.get("page"))
             window = [_display_item(item) for item in window]
             lookalikes = [_display_lookalike(item) for item in lookalikes]
@@ -1381,8 +1410,12 @@ def _library_items(cards: list[dict], duplicates: list[dict], look: str) -> list
     for card in duplicates:
         row = dict(card)
         row["row"] = "duplicate"
-        row["section"] = "Duplicates"
-        dupes.append(row)
+        if card.get("ready"):
+            row["section"] = "Ready to spruce"
+            ready.append(row)
+        else:
+            row["section"] = "Duplicates"
+            dupes.append(row)
     if look == "ready":
         return ready
     if look == "review":
@@ -1396,7 +1429,7 @@ def _tab_counts(kconn, settings) -> dict[str, int]:
     counts = {}
     for kind in KIND_LABELS:
         if kind == "photo":
-            counts[kind] = len(_duplicate_cards(kconn, "photo", settings)) + len(_lookalike_groups(kconn, settings))
+            counts[kind] = len(_library_items(_cleanup_cards(kconn, "photo", ""), _duplicate_cards(kconn, "photo", settings), "")) + len(_lookalike_groups(kconn, settings))
             continue
         cards = _cleanup_cards(kconn, kind, "")
         duplicates = _duplicate_cards(kconn, kind, settings)
@@ -1414,9 +1447,19 @@ def _cleanup_cards(kconn, kind: str, look: str) -> list[dict]:
     ]
     params: list = [PLAN_VERSION]
     if kind == "movie":
-        clauses.append("f.media_type IN ('movie', 'video') AND lower(f.relative_path) NOT LIKE 'tv/%' AND lower(f.relative_path) NOT LIKE 'tv shows/%'")
+        clauses.append(
+            "((f.media_type IN ('movie', 'video') AND lower(f.relative_path) NOT LIKE 'tv/%' AND lower(f.relative_path) NOT LIKE 'tv shows/%')"
+            " OR (p.reason LIKE 'Quarantine:%' AND (lower(f.relative_path) LIKE 'movies/%' OR lower(f.relative_path) LIKE 'movie/%')))"
+        )
     elif kind == "tv":
-        clauses.append("(f.media_type = 'tv' OR f.media_type = 'video') AND (lower(f.relative_path) LIKE 'tv/%' OR lower(f.relative_path) LIKE 'tv shows/%')")
+        clauses.append(
+            "(((f.media_type = 'tv' OR f.media_type = 'video') AND (lower(f.relative_path) LIKE 'tv/%' OR lower(f.relative_path) LIKE 'tv shows/%'))"
+            " OR (p.reason LIKE 'Quarantine:%' AND (lower(f.relative_path) LIKE 'tv/%' OR lower(f.relative_path) LIKE 'tv shows/%')))"
+        )
+    elif kind == "photo":
+        clauses.append(
+            "p.reason LIKE 'Quarantine:%' AND (lower(f.relative_path) LIKE 'photos/%' OR lower(f.relative_path) LIKE 'photo/%')"
+        )
     else:
         clauses.append("f.media_type = ?")
         params.append(kind)
@@ -1611,18 +1654,38 @@ def _duplicate_sides(row, reason: str, kconn=None, settings=None) -> dict | None
 
 
 def _duplicate_kind(media: str, path: str) -> str:
-    if media == "photo" or path.lower().startswith("photos/"):
-        return "photo"
+    from keeper.quality import library_kind
+
+    folded = str(path or "").replace("\\", "/").casefold()
+    first = folded.split("/", 1)[0]
+    if first in {"photos", "photo", "movies", "movie", "tv", "tv shows", "books", "book", "music", "audiobooks", "audiobook"}:
+        return library_kind(path, media)
     if media in KIND_LABELS:
         return media
-    if path.lower().startswith(("tv/", "tv shows/")):
+    if folded.startswith(("tv/", "tv shows/")):
         return "tv"
     return "movie"
 
 
+def _image_preview(path: str, media: str) -> bool:
+    name = str(path or "").casefold()
+    if name.endswith(".heic.qt"):
+        return False
+    return media == "photo" and name.endswith((".jpg", ".jpeg", ".png", ".gif", ".webp", ".tif", ".tiff", ".bmp", ".heic", ".heif"))
+
+
+def _file_badge(path: str, media: str) -> str:
+    name = str(path or "").casefold()
+    if name.endswith((".mov", ".mp4", ".3gp", ".3g2", ".m4v", ".avi", ".mkv", ".webm", ".wmv", ".heic.qt", ".mpg", ".mpeg")):
+        return "Video"
+    if media == "photo":
+        return ""
+    return "File"
+
+
 def _duplicate_cards(kconn, kind: str, settings=None) -> list[dict]:
     from doyle.keeper_mod import file_facts
-    from keeper.duplicates import choose_keep, choose_pixel_keep
+    from keeper.quality import badge_for, choose_best, quality_reason
 
     cards = []
     groups = kconn.execute(
@@ -1632,7 +1695,7 @@ def _duplicate_cards(kconn, kind: str, settings=None) -> list[dict]:
         FROM duplicate_groups g
         JOIN duplicate_members m ON m.group_id = g.id
         JOIN files f ON f.id = m.file_id
-        WHERE f.missing = 0 AND g.kind IN ('exact', 'pixel')
+        WHERE f.missing = 0 AND (g.kind IN ('exact', 'pixel') OR (g.kind = 'near' AND g.confidence = 'certain'))
         ORDER BY g.id, f.relative_path
         """
     ).fetchall()
@@ -1645,7 +1708,8 @@ def _duplicate_cards(kconn, kind: str, settings=None) -> list[dict]:
             continue
         grouped_ids.update(member["file_id"] for member in members)
         group_kind = members[0]["kind"]
-        keep_id = choose_pixel_keep(members) if group_kind == "pixel" else choose_keep(members)
+        mapped_keep = _duplicate_kind(members[0]["media_type"], members[0]["relative_path"] or "")
+        keep_id = choose_best(members, mapped_keep)
         keep = next(member for member in members if member["file_id"] == keep_id)
         for extra in members:
             if extra["file_id"] == keep_id:
@@ -1653,8 +1717,11 @@ def _duplicate_cards(kconn, kind: str, settings=None) -> list[dict]:
             mapped = _duplicate_kind(extra["media_type"], extra["relative_path"] or "")
             if kind and mapped != kind:
                 continue
+            if _duplicate_kind(keep["media_type"], keep["relative_path"] or "") != mapped:
+                continue
             incoming_facts = file_facts(extra)
             existing_facts = file_facts(keep)
+            exact = group_kind == "exact"
             cards.append(
                 {
                     "proposal_id": "",
@@ -1669,9 +1736,15 @@ def _duplicate_cards(kconn, kind: str, settings=None) -> list[dict]:
                     "existing_size": existing_facts["size_label"],
                     "existing_when": existing_facts["when_label"],
                     "existing_dims": existing_facts["dimension_label"],
-                    "reason": "Same file contents.",
-                    "match_label": "Look-alike (pixels)" if group_kind == "pixel" else "Exact (bytes)",
-                    "preview": mapped == "photo",
+                    "reason": quality_reason(keep, extra, mapped),
+                    "incoming_reason": quality_reason(keep, extra, mapped),
+                    "incoming_badge": badge_for(extra, keep_id, exact=exact),
+                    "existing_badge": badge_for(keep, keep_id, exact=exact),
+                    "match_label": "Ready to spruce · Exact (bytes)" if exact else "Ready to spruce · same picture",
+                    "preview": _image_preview(extra["relative_path"], extra["media_type"]),
+                    "file_badge": "" if _image_preview(extra["relative_path"], extra["media_type"]) else _file_badge(extra["relative_path"], extra["media_type"]),
+                    "keep_badge": "" if _image_preview(keep["relative_path"], keep["media_type"]) else _file_badge(keep["relative_path"], keep["media_type"]),
+                    "ready": True,
                 }
             )
     rows = kconn.execute(
@@ -1712,7 +1785,9 @@ def _duplicate_cards(kconn, kind: str, settings=None) -> list[dict]:
                 "existing_when": (sides or {}).get("existing_when") or "Date not recorded",
                 "reason": row["reason"],
                 "match_label": "Exact (bytes)" if str(row["reason"] or "").startswith("Exact copy of ") else "Duplicate",
-                "preview": mapped == "photo",
+                "preview": _image_preview(row["relative_path"], media),
+                "file_badge": "" if _image_preview(row["relative_path"], media) else _file_badge(row["relative_path"], media),
+                "ready": str(row["reason"] or "").startswith("Exact copy of "),
             }
         )
     return cards
@@ -1722,7 +1797,30 @@ def _lookalike_groups(kconn, settings) -> list[dict]:
     from doyle.keeper_mod import dupe_groups
 
     ids = ensure_instance(kconn, settings)
-    return [item for item in dupe_groups(kconn, ids["library_id"]) if item["group"]["kind"] == "near"]
+    from keeper.quality import badge_for, quality_reason
+
+    groups = []
+    for item in dupe_groups(kconn, ids["library_id"]):
+        if item["group"]["kind"] != "near" or item["group"]["confidence"] == "certain":
+            continue
+        members = [
+            member
+            for member in item["members"]
+            if str(member.get("relative_path") or "").replace("\\", "/").casefold().startswith(("photos/", "photo/"))
+        ]
+        if len(members) < 2:
+            continue
+        keep_id = item.get("keep_id") or ""
+        winner = next((member for member in members if member["file_id"] == keep_id), members[0])
+        enriched = []
+        for member in members:
+            copy = dict(member)
+            copy["badge"] = badge_for(member, winner["file_id"], exact=False)
+            copy["keep"] = member["file_id"] == winner["file_id"]
+            copy["reason"] = "" if copy["keep"] else quality_reason(winner, member, "photo")
+            enriched.append(copy)
+        groups.append({**item, "members": enriched, "keep_id": winner["file_id"]})
+    return groups
 
 
 def _history(kconn, zone_name: str) -> list[dict]:

@@ -239,12 +239,9 @@ def dupe_groups(connection: sqlite3.Connection, library_id: str) -> list[dict]:
             pending[row["file_id"]] = row
     enriched = []
     for item in groups:
-        if item["group"]["kind"] == "exact":
-            keep_id = choose_keep(item["members"])
-        elif item["group"]["kind"] == "pixel":
-            keep_id = choose_pixel_keep(item["members"])
-        else:
-            keep_id = ""
+        from keeper.quality import choose_best
+
+        keep_id = choose_best(item["members"])
         pixels = [(int(member["width"] or 0) * int(member["height"] or 0)) for member in item["members"]]
         sizes = [int(member["size_bytes"] or 0) for member in item["members"]]
         best_pixels = max(pixels) if pixels else 0
@@ -301,7 +298,7 @@ def _when_label(exif_datetime, mtime) -> str:
 def _dimension_label(width, height) -> str:
     if width and height:
         return f"{int(width)} × {int(height)}"
-    return "Dimensions not recorded"
+    return ""
 
 
 def migrate_database(source: Path, module_dir: Path) -> Path:

@@ -562,7 +562,7 @@ def collect_fix_ids(rows) -> list[str]:
         status = str(row["status"] or "")
         if reason.startswith("Couldn't identify"):
             continue
-        if status == "approved" or reason.startswith("Exact copy of ") or row["confidence"] == "high":
+        if status == "approved" or reason.startswith("Exact copy of ") or reason.startswith("Quarantine:") or row["confidence"] == "high":
             targets.append(row["id"])
     return targets
 
@@ -1695,7 +1695,10 @@ def _plan_book(row, settings, client, wiki=None, hardcover=None) -> tuple[str, s
             hit = None
         if not meta.unreachable:
             if hit is not None and getattr(hit, "confident", False) and hit.cover_id:
-                meta.cover_id = hit.cover_id
+                from keeper.epub import derivative_catalog_title
+
+                if not derivative_catalog_title(hit.title or "", meta.file_title or meta.title or meta.filename):
+                    meta.cover_id = hit.cover_id
             apply_open_library(meta, hit)
         resolved = _hardcover_settled(meta) or _open_library_settled(meta)
     if (not resolved or _hardcover_year_needs_crosscheck(meta)) and wiki is not None and (meta.title or meta.author) and not isinstance(getattr(meta, "wd_year", None), int):

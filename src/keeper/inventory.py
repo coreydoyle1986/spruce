@@ -11,9 +11,9 @@ from keeper.hashing import pixel_hash, phash_hex, sha256_file
 from keeper.paths import resolve_under
 from keeper.timeutil import utcnow
 
-PHOTO_EXT = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".tif", ".tiff", ".bmp"}
+PHOTO_EXT = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".tif", ".tiff", ".bmp", ".heic", ".heif"}
 EPUB_EXT = {".epub"}
-VIDEO_EXT = {".mkv", ".mp4", ".avi", ".mov", ".m4v", ".wmv", ".webm", ".mpeg", ".mpg", ".m2ts"}
+VIDEO_EXT = {".mkv", ".mp4", ".avi", ".mov", ".m4v", ".wmv", ".webm", ".mpeg", ".mpg", ".m2ts", ".3gp", ".3g2"}
 DOC_EXT = {".pdf", ".txt", ".md", ".doc", ".docx", ".rtf", ".odt", ".xls", ".xlsx", ".csv", ".ppt", ".pptx"}
 SUB_EXT = {".srt", ".ass", ".ssa", ".vtt", ".sub", ".idx"}
 
@@ -41,6 +41,8 @@ class IndexedFile:
     exif_gps: int = 0
     exif_lat: float | None = None
     exif_lon: float | None = None
+    phash_dct: str = ""
+    color_sig: str = ""
 
 
 _VAGUE_TITLE = {"clip", "untitled", "sample", "trailer", "video", "movie", "extra", "extras", "test", "scene"}
@@ -124,10 +126,12 @@ def iter_library_files(root: Path, *, start: Path | None = None):
 def inspect_file(path: Path, relative: str, *, hashed: bool = True) -> IndexedFile:
     stat = path.stat()
     extension = Path(relative).suffix.lower()
+    if Path(relative).name.casefold().endswith(".heic.qt"):
+        extension = ".heic.qt"
     from keeper.media_parse import parse_media_filename
 
-    parsed = parse_media_filename(Path(relative).name) if extension in VIDEO_EXT else None
-    media_type = classify_extension(extension, parsed)
+    parsed = parse_media_filename(Path(relative).name) if extension in VIDEO_EXT or extension == ".heic.qt" else None
+    media_type = "video" if extension == ".heic.qt" else classify_extension(extension, parsed)
     first = relative.replace("\\", "/").split("/", 1)[0].casefold()
     if first in {"tv", "tv shows"} and media_type == "movie" and not (parsed and parsed.kind == "tv"):
         media_type = "video"
@@ -144,12 +148,14 @@ def inspect_file(path: Path, relative: str, *, hashed: bool = True) -> IndexedFi
     width = height = None
     phash = exif_datetime = exif_make = exif_model = None
     pixels = ""
+    dct = ""
+    signature = ""
     gps = 0
     lat = lon = None
     digest = ""
     if hashed:
         if media_type == "photo":
-            width, height, exif_datetime, exif_make, exif_model, phash, pixels, gps, lat, lon = _photo_details(path)
+            width, height, exif_datetime, exif_make, exif_model, phash, pixels, gps, lat, lon, dct, signature = _photo_details(path)
         digest = sha256_file(path)
     return IndexedFile(
         relative_path=relative,
@@ -168,6 +174,8 @@ def inspect_file(path: Path, relative: str, *, hashed: bool = True) -> IndexedFi
         exif_gps=1 if gps else 0,
         exif_lat=lat,
         exif_lon=lon,
+        phash_dct=dct or "",
+        color_sig=signature or "",
     )
 
 
@@ -190,7 +198,8 @@ def upsert_file(conn: sqlite3.Connection, settings_ids: tuple[str, str], item: I
             UPDATE files SET
                 size_bytes = ?, mtime = ?, media_type = ?, extension = ?, sha256 = ?,
                 phash = ?, width = ?, height = ?, exif_datetime = ?, exif_make = ?,
-                exif_model = ?, pixel_hash = ?, exif_gps = ?, exif_lat = ?, exif_lon = ?, missing = 0, indexed_at = ?
+                exif_model = ?, pixel_hash = ?, exif_gps = ?, exif_lat = ?, exif_lon = ?,
+                phash_dct = ?, color_sig = ?, missing = 0, indexed_at = ?
             WHERE id = ?
             """,
             (
@@ -209,6 +218,8 @@ def upsert_file(conn: sqlite3.Connection, settings_ids: tuple[str, str], item: I
                 item.exif_gps,
                 item.exif_lat,
                 item.exif_lon,
+                item.phash_dct,
+                item.color_sig,
                 now,
                 existing["id"],
             ),
@@ -220,8 +231,8 @@ def upsert_file(conn: sqlite3.Connection, settings_ids: tuple[str, str], item: I
         INSERT INTO files (
             id, household_id, library_id, relative_path, size_bytes, mtime, media_type,
             extension, sha256, phash, width, height, exif_datetime, exif_make, exif_model,
-            pixel_hash, exif_gps, exif_lat, exif_lon, missing, indexed_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+            pixel_hash, exif_gps, exif_lat, exif_lon, phash_dct, color_sig, missing, indexed_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
         """,
         (
             file_id,
@@ -243,6 +254,8 @@ def upsert_file(conn: sqlite3.Connection, settings_ids: tuple[str, str], item: I
             item.exif_gps,
             item.exif_lat,
             item.exif_lon,
+            item.phash_dct,
+            item.color_sig,
             now,
         ),
     )
@@ -363,9 +376,14 @@ def _photo_details(path: Path):
                     lat, lon = point
                     gps = True
             pixels = pixel_hash(image) or ""
-            return width, height, _normalize_exif_datetime(raw_dt), make, model, phash_hex(image), pixels, gps, lat, lon
+            from keeper.hashing import color_sig, dct_phash_hex
+
+            return (
+                width, height, _normalize_exif_datetime(raw_dt), make, model, phash_hex(image), pixels, gps, lat, lon,
+                dct_phash_hex(image), color_sig(image),
+            )
     except (UnidentifiedImageError, OSError, ValueError):
-        return None, None, None, None, None, None, "", False, None, None
+        return None, None, None, None, None, None, "", False, None, None, "", ""
 
 
 def _normalize_exif_datetime(value) -> str | None:

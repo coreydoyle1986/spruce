@@ -369,6 +369,11 @@ def _apply_one(settings: Settings, conn: sqlite3.Connection, proposal_id: str, a
         (proposal_id,),
     ).fetchone()
     reason = (prop["reason"] if prop else "") or ""
+    if reason.startswith("Quarantine:"):
+        from keeper.folder_cleanup import apply_quarantine
+
+        apply_quarantine(settings, conn, proposal_id, actor)
+        return
     if reason.startswith("Exact copy of "):
         file_id = prop["file_id"] if prop else ""
         extra = conn.execute("SELECT * FROM files WHERE id = ?", (file_id,)).fetchone()

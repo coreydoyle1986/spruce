@@ -108,7 +108,7 @@ class MusicBrainz:
             return self.transport(artist=artist, album=album, mbid=mbid)
         import httpx
 
-        headers = {"User-Agent": "Spruce/1.0.2 (local)", "Accept": "application/json"}
+        headers = {"User-Agent": "Spruce/1.0.3 (local)", "Accept": "application/json"}
         with httpx.Client(timeout=8.0, headers=headers) as client:
             self.requests += 1
             if mbid:
@@ -163,6 +163,7 @@ def _plan_audiobooks(rows, plans: dict, settings) -> None:
         audio = [row for row in members if _ext(row) in AUDIOBOOK_EXT]
         tags = [_tags(row, settings) for row in audio]
         title, author, series, index, year = _book_identity(audio, tags)
+        author = _catalog_author(title, author, tags, settings) or author
         meta = _resolve_book(title, author, series, index, year, audio[0] if audio else members[0])
         folder = _audiobook_folder(meta)
         reason, confidence = _book_reason(meta)
@@ -276,7 +277,7 @@ def _book_identity(audio, tags) -> tuple[str, str, str, str, int | None]:
     years = []
     for row, tag in zip(audio, tags):
         titles.append(tag.get("album") if multi and tag.get("album") else tag.get("title") or tag.get("album") or "")
-        authors.append(tag.get("author") or tag.get("albumartist") or tag.get("artist") or "")
+        authors.append(_audiobook_author(tag))
         if tag.get("series"):
             series.append(tag["series"])
         if tag.get("index"):
@@ -290,8 +291,42 @@ def _book_identity(audio, tags) -> tuple[str, str, str, str, int | None]:
     if not file_title:
         file_title = folder
     author = _author(authors[0] if authors else "")
+    narrator = _narrator_name(tags[0] if tags else {})
+    if author and narrator and _fold(author) == _fold(narrator):
+        author = ""
     year = min(years) if years else file_year
     return _strip(_NOISE, file_title), author, _strip(_NOISE, series[0] if series else ""), indexes[0] if indexes else "", year
+
+
+def _narrator_name(tag: dict) -> str:
+    named = str(tag.get("narrator") or "")
+    if named:
+        return named
+    comment = str(tag.get("comment") or "")
+    match = re.search(r"(?i)(?:narrated by|read by|narrator)\s*[:\-]?\s*(.+)$", comment)
+    return match.group(1).strip() if match else ""
+
+
+def _audiobook_author(tag: dict) -> str:
+    """Prefer an author tag. An artist that matches the narrator is not the author."""
+    author = str(tag.get("author") or "").strip()
+    narrator = _narrator_name(tag)
+    artist = str(tag.get("artist") or "").strip()
+    albumartist = str(tag.get("albumartist") or "").strip()
+    composer = str(tag.get("composer") or "").strip()
+    if author:
+        return author
+    if albumartist and artist and _fold(albumartist) != _fold(artist):
+        if not narrator or _fold(albumartist) != _fold(narrator):
+            return albumartist
+    if composer and (not artist or _fold(composer) != _fold(artist)):
+        if not narrator or _fold(composer) != _fold(narrator):
+            return composer
+    if artist and narrator and _fold(artist) == _fold(narrator):
+        return ""
+    if albumartist and narrator and _fold(albumartist) == _fold(narrator):
+        return ""
+    return albumartist or artist
 
 
 def _album_identity(audio, tags) -> tuple[str, str, int | None]:
@@ -305,6 +340,30 @@ def _album_identity(audio, tags) -> tuple[str, str, int | None]:
         album = _folder_hint(audio[0]["relative_path"])
     year = min(years) if years else _title_year(album)[1]
     return artist, _strip(_SCENE, album), year
+
+
+def _catalog_author(title: str, author: str, tags: list, settings) -> str:
+    """When the tagged name looks like a narrator, look the book up by title."""
+    narrator = next((_narrator_name(tag) for tag in tags if _narrator_name(tag)), "")
+    artist = next((str(tag.get("artist") or tag.get("albumartist") or "") for tag in tags if tag.get("artist") or tag.get("albumartist")), "")
+    suspect = (not author) or (narrator and _fold(author) == _fold(narrator)) or (
+        artist and author and _fold(artist) == _fold(author) and narrator and _fold(narrator) == _fold(artist)
+    )
+    if not suspect or not title:
+        return author
+    if settings is None or not getattr(settings, "openlibrary_enabled", True):
+        return author
+    try:
+        from keeper.openlibrary import CachingOpenLibrary, HttpOpenLibrary
+
+        client = CachingOpenLibrary(getattr(settings, "data_dir", None), HttpOpenLibrary())
+        hit = client.lookup(title=title, author="")
+    except Exception:
+        return author
+    catalog = str(getattr(hit, "author", "") or "").strip() if hit is not None else ""
+    if catalog and (not author or _fold(catalog) != _fold(author)):
+        return _author(catalog)
+    return author
 
 
 def _resolve_book(title, author, series, index, year, row):
@@ -415,6 +474,9 @@ def _from_mutagen(audio) -> dict:
         ("artist", ("artist", "©ART", "TPE1")),
         ("albumartist", ("albumartist", "aART", "TPE2")),
         ("author", ("author", "©wrt")),
+        ("composer", ("composer", "©wrt", "TCOM")),
+        ("narrator", ("narrator", "©nrt")),
+        ("comment", ("comment", "©cmt", "COMM")),
         ("date", ("date", "originaldate", "©day", "TDRC", "TYER")),
         ("track", ("tracknumber", "trkn", "TRCK")),
         ("disc", ("discnumber", "disk", "TPOS")),

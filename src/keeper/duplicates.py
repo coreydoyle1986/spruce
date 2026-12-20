@@ -4,8 +4,18 @@ import re
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 
-from keeper.hashing import hamming
+from keeper.hashing import aspect_close, color_similarity, hamming
+from keeper.quality import choose_best, library_kind, quality_reason
 from keeper.timeutil import utcnow
+
+_LOOK_DHASH = 8
+_LOOK_PHASH = 10
+_LOOK_ASPECT = 0.08
+_LOOK_COLOR = 0.75
+_SURE_DHASH = 4
+_SURE_PHASH = 6
+_SURE_ASPECT = 0.02
+_SURE_COLOR = 0.80
 
 _DEFAULT_DAYS = {date(1970, 1, 1), date(1980, 1, 1), date(2000, 1, 1)}
 _FILENAME_DAY = re.compile(
@@ -60,8 +70,8 @@ def rebuild_duplicates(
     rows = list(
         conn.execute(
             """
-            SELECT id, sha256, phash, pixel_hash, media_type, relative_path, mtime,
-                   exif_datetime, exif_make, exif_model, exif_lat, exif_lon
+            SELECT id, sha256, phash, phash_dct, color_sig, pixel_hash, media_type, relative_path, mtime,
+                   size_bytes, width, height, exif_datetime, exif_make, exif_model, exif_lat, exif_lon
             FROM files
             WHERE library_id = ? AND missing = 0
             """,
@@ -71,12 +81,12 @@ def rebuild_duplicates(
     if folders:
         rows = [row for row in rows if _under_prefixes(row["relative_path"], folders)]
     exact = 0
-    by_hash: dict[str, list] = defaultdict(list)
-    photos = [row for row in rows if row["media_type"] == "photo" and row["sha256"]]
+    by_hash: dict[tuple[str, str], list] = defaultdict(list)
+    photos = [row for row in rows if _photos_library(row) and row["sha256"]]
     for row in rows:
         if row["sha256"]:
-            by_hash[row["sha256"]].append(row)
-    for digest, members in by_hash.items():
+            by_hash[(row["sha256"], _library_bucket(row["relative_path"]))].append(row)
+    for (_digest, _bucket), members in by_hash.items():
         if len(members) < 2:
             continue
         _insert_group(
@@ -109,37 +119,25 @@ def rebuild_duplicates(
         )
         pixel_ids.update(member["id"] for member in members)
 
-    photos = [row for row in rows if row["media_type"] == "photo" and row["phash"] and row["id"] not in pixel_ids]
-    parent = {row["id"]: row["id"] for row in photos}
-    parsed = [(row, int(row["phash"], 16)) for row in photos]
-
-    def find(item: str) -> str:
-        while parent[item] != item:
-            parent[item] = parent[parent[item]]
-            item = parent[item]
-        return item
-
-    def union(left: str, right: str) -> None:
-        ra, rb = find(left), find(right)
-        if ra != rb:
-            parent[rb] = ra
-
-    for i in range(len(parsed)):
-        for j in range(i + 1, len(parsed)):
-            if hamming(parsed[i][1], parsed[j][1]) <= threshold:
-                union(parsed[i][0]["id"], parsed[j][0]["id"])
-
-    clusters: dict[str, list] = defaultdict(list)
-    for row, _digest in parsed:
-        clusters[find(row["id"])].append(row)
+    photos = [row for row in photos if row["phash"] and row["id"] not in pixel_ids]
+    ordered = sorted(photos, key=lambda row: row["relative_path"])
+    clusters: list[list] = []
+    for row in ordered:
+        placed = False
+        for cluster in clusters:
+            if all(_looks_alike(row, member, strict=False) for member in cluster):
+                cluster.append(row)
+                placed = True
+                break
+        if not placed:
+            clusters.append([row])
 
     near = 0
-    for members in clusters.values():
+    for members in clusters:
         if len(members) < 2:
             continue
         if len({member["sha256"] for member in members}) == 1:
             continue
-        # Exact byte copies stay in the SHA-256 group. One of them can still anchor a look-alike.
         unique = {}
         for member in members:
             current = unique.get(member["sha256"])
@@ -148,23 +146,121 @@ def rebuild_duplicates(
         members = list(unique.values())
         if len(members) < 2:
             continue
-        keeper = min(members, key=lambda member: member["relative_path"])
-        keeper_hash = int(keeper["phash"], 16)
-        scored = [(member, hamming(int(member["phash"], 16), keeper_hash)) for member in members]
+        certain = _certain_resize(members)
+        anchor = members[0]
+        anchor_hash = int(anchor["phash"], 16)
+        scored = [(member, hamming(int(member["phash"], 16), anchor_hash)) for member in members]
         _insert_group(
             conn,
             household_id,
             library_id,
             kind="near",
-            confidence="similar",
+            confidence="certain" if certain else "similar",
             detail=(
-                "These photos look alike. That is not proof they are the same picture. "
-                "Burst shots and different moments can look this close."
+                "These photos are the same picture at different sizes."
+                if certain
+                else (
+                    "These photos look alike. That is not proof they are the same picture. "
+                    "Burst shots and different moments can look this close."
+                )
             ),
             members=scored,
         )
         near += 1
     return exact, near
+
+
+def _library_bucket(relative: str) -> str:
+    return str(relative or "").replace("\\", "/").split("/", 1)[0].casefold()
+
+
+def _photos_library(row) -> bool:
+    path = str(row["relative_path"] or "").replace("\\", "/").casefold()
+    return path == "photos" or path.startswith("photos/") or path.startswith("photo/")
+
+
+def _hash_int(value) -> int | None:
+    text = str(value or "")
+    if len(text) != 16:
+        return None
+    try:
+        return int(text, 16)
+    except ValueError:
+        return None
+
+
+def _looks_alike(left, right, *, strict: bool) -> bool:
+    left_d = _hash_int(left["phash"])
+    right_d = _hash_int(right["phash"])
+    if left_d is None or right_d is None:
+        return False
+    dhash_limit = _SURE_DHASH if strict else _LOOK_DHASH
+    if hamming(left_d, right_d) > dhash_limit:
+        return False
+    left_p = _hash_int(left["phash_dct"] if "phash_dct" in left.keys() else "")
+    right_p = _hash_int(right["phash_dct"] if "phash_dct" in right.keys() else "")
+    if left_p is not None and right_p is not None:
+        if hamming(left_p, right_p) > (_SURE_PHASH if strict else _LOOK_PHASH):
+            return False
+    aspect = _SURE_ASPECT if strict else _LOOK_ASPECT
+    if not aspect_close(left["width"], left["height"], right["width"], right["height"], aspect):
+        return False
+    left_sig = str(left["color_sig"] if "color_sig" in left.keys() else "")
+    right_sig = str(right["color_sig"] if "color_sig" in right.keys() else "")
+    if left_sig and right_sig:
+        if color_similarity(left_sig, right_sig) < (_SURE_COLOR if strict else _LOOK_COLOR):
+            return False
+    return True
+
+
+def _certain_resize(members: list) -> bool:
+    if len(members) < 2:
+        return False
+    if not all(_looks_alike(members[0], member, strict=True) for member in members[1:]):
+        return False
+    if not all(_looks_alike(left, right, strict=True) for index, left in enumerate(members) for right in members[index + 1 :]):
+        return False
+    pixels = [int(member["width"] or 0) * int(member["height"] or 0) for member in members]
+    if max(pixels) <= 0 or min(pixels) <= 0:
+        return False
+    # Same picture at a clearly higher resolution. Same-size recompressions stay a review.
+    return max(pixels) >= min(pixels) * 1.35
+
+
+def certain_extras(conn, library_id: str, prefixes: list[str] | None = None) -> list[tuple]:
+    """Lower-quality copies from exact, pixel, and certain-resize groups."""
+    folders = [item.rstrip("/") for item in (prefixes or []) if item]
+    groups = list_duplicate_groups(conn, library_id)
+    extras = []
+    for item in groups:
+        group = item["group"]
+        members = item["members"]
+        if folders and not all(_under_prefixes(member["relative_path"], folders) for member in members):
+            continue
+        certain = group["kind"] in {"exact", "pixel"} or (
+            group["kind"] == "near" and group["confidence"] == "certain"
+        )
+        if not certain or len(members) < 2:
+            continue
+        kind = library_kind(members[0]["relative_path"], members[0]["media_type"])
+        winner_id = choose_best(members, kind)
+        winner = next(member for member in members if member["file_id"] == winner_id)
+        for member in members:
+            if member["file_id"] == winner_id:
+                continue
+            reason = quality_reason(winner, member, kind)
+            label = "Exact copy" if group["kind"] == "exact" else "Lower quality"
+            extras.append(
+                (
+                    {
+                        "id": member["file_id"],
+                        "relative_path": member["relative_path"],
+                        "sha256": member["sha256"],
+                    },
+                    f"Quarantine: {label} · Remove. {reason}.",
+                )
+            )
+    return extras
 
 
 def duplicate_note(conn: sqlite3.Connection, file_id: str) -> str:

@@ -224,14 +224,20 @@ def match_book(meta, library=None, hardcover=None) -> bool:
                 except Exception:
                     hit = None
                 if hit is not None and getattr(hit, "confident", False):
-                    consider(hit.title, hit.author, hit.series, hit.series_index, hit.year, "openlibrary")
+                    from keeper.epub import derivative_catalog_title
+
+                    if not derivative_catalog_title(hit.title or "", meta.file_title or meta.title or meta.filename):
+                        consider(hit.title, hit.author, hit.series, hit.series_index, hit.year, "openlibrary")
             if hardcover is not None and query != (meta.title or ""):
                 try:
                     hit = hardcover.lookup(title=query, author=author_hint)
                 except Exception:
                     hit = None
                 if hit is not None:
-                    consider(hit.title, hit.author, hit.series, hit.series_index, hit.year, "hardcover", getattr(hit, "confident", True))
+                    from keeper.epub import derivative_catalog_title
+
+                    if not derivative_catalog_title(hit.title or "", meta.file_title or meta.title or meta.filename):
+                        consider(hit.title, hit.author, hit.series, hit.series_index, hit.year, "hardcover", getattr(hit, "confident", True))
             if best_score >= _THRESHOLD:
                 break
     if best is not None and best_score >= _THRESHOLD:

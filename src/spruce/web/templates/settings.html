@@ -20,6 +20,20 @@
   </form>
 </section>
 <section class="card">
+  <h2>Preferred subtitle language</h2>
+  <p class="muted">Movies and TV keep this language, including forced and SDH copies. Keep all leaves every subtitle in place.</p>
+  <form method="post" action="/settings/subtitles">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label for="subtitle_language">Preferred subtitle language</label>
+    <select id="subtitle_language" name="subtitle_language">
+      {% for code, label in subtitle_choices %}
+      <option value="{{ code }}" {% if subtitle_language == code %}selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+    <p><button type="submit">Save subtitle language</button></p>
+  </form>
+</section>
+<section class="card">
   <h2>Catalog keys</h2>
   <p class="muted">{% if tmdb_set %}TMDB key saved{% else %}TMDB key not set{% endif %} · {% if hardcover_set %}Hardcover connected{% else %}{{ hardcover_label }}{% endif %}</p>
   <form method="post" action="/settings/keys">

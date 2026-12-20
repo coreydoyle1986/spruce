@@ -428,7 +428,18 @@ def _apply_suggestion(settings: Settings, conn, proposal_id: str, actor: str) ->
         return
     if prop["status"] == "pending":
         accept_name(conn, proposal_id, actor)
+    reason_row = conn.execute("SELECT reason FROM proposals WHERE id = ?", (proposal_id,)).fetchone()
+    reason = str(reason_row["reason"] or "") if reason_row is not None else ""
     library = library_for_path(settings, prop["relative_path"])
+    if reason.startswith("Quarantine:"):
+        if library is None:
+            return
+        if library.kind == "photo" and not library.dedupe_trash:
+            return
+        if library.kind != "photo" and not library.writable:
+            return
+        _apply_one(settings, conn, proposal_id, actor)
+        return
     if library is None or not library.writable or library.kind == "photo" or prop["media_type"] == "photo":
         return
     _apply_one(settings, conn, proposal_id, actor)

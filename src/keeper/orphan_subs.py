@@ -136,31 +136,39 @@ def _idx_language(path) -> str:
     return ""
 
 
-def subtitle_language(filename: str) -> str:
-    """'en', 'other', or '' when the name does not say which language it is.
-
-    English includes en, eng, english, en-US, and en-GB, plus SDH, CC, and forced
-    on those names. A file with no language token is unknown, not English.
-    """
+def subtitle_lang_code(filename: str) -> str:
+    """ISO language code from the filename, or '' when the name does not say."""
     low = str(filename or "").casefold()
     if re.search(r"(^|[^a-z0-9])(?:en[-_ ]?(?:us|gb)|eng|english)([^a-z]|$)", low):
         return "en"
     tagged = re.search(
-        r"\.([a-z]{2,3})(?:\.(?:forced|sdh|cc))?\.(?:srt|ass|ssa|vtt|sub|idx)$",
+        r"\.([a-z]{2,3})(?:\.(?:forced|sdh|hi|cc))?\.(?:srt|ass|ssa|vtt|sub|idx)$",
         low,
     )
     if tagged:
         raw = tagged.group(1)
         if raw in {"en", "eng"} or _LANG.get(raw) == "en":
             return "en"
-        if raw not in {"sdh", "cc"}:
-            return "other"
+        if raw in _LANG:
+            return _LANG[raw]
+        if len(raw) == 2 and raw not in {"sdh", "cc", "hi"}:
+            return raw
     for name, iso in _LANG.items():
-        if name in {"en", "eng", "english"}:
-            continue
         if re.search(rf"(^|[^a-z0-9]){re.escape(name)}([^a-z0-9]|$)", low):
-            return "en" if iso == "en" else "other"
+            return iso
     return ""
+
+
+def subtitle_language(filename: str) -> str:
+    """'en', 'other', or '' when the name does not say which language it is.
+
+    English includes en, eng, english, en-US, and en-GB, plus SDH, CC, and forced
+    on those names. A file with no language token is unknown, not English.
+    """
+    code = subtitle_lang_code(filename)
+    if not code:
+        return ""
+    return "en" if code == "en" else "other"
 
 
 def subtitle_suffix(filename: str) -> str:

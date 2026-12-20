@@ -554,6 +554,41 @@ def _stored_series_entries(entries, fallback_name: str, fallback_index: str) -> 
     return found
 
 
+def _discard_catalog(meta: BookMeta, source: str) -> None:
+    """Drop every field that came from a rejected catalog match, including its year."""
+    if source == "hardcover":
+        meta.hc_title = ""
+        meta.hc_author = ""
+        meta.hc_series = ""
+        meta.hc_index = ""
+        meta.hc_year = None
+        meta.hc_sure = False
+    elif source == "openlibrary":
+        meta.ol_title = ""
+        meta.ol_author = ""
+        meta.ol_series = ""
+        meta.ol_index = ""
+        meta.ol_year = None
+        meta.ol_isbn = False
+    elif source == "wikidata":
+        meta.wd_title = ""
+        meta.wd_author = ""
+        meta.wd_series = ""
+        meta.wd_index = ""
+        meta.wd_year = None
+    if meta.year_source == source:
+        meta.year = meta.file_year if isinstance(meta.file_year, int) else (
+            meta.name_year if isinstance(getattr(meta, "name_year", None), int) else None
+        )
+        meta.year_source = "file" if meta.year == meta.file_year and isinstance(meta.file_year, int) else (
+            "filename" if isinstance(meta.year, int) else ""
+        )
+    if meta.cover_source and source.casefold() in meta.cover_source.casefold():
+        meta.cover_url = ""
+        meta.cover_id = None
+        meta.cover_source = ""
+
+
 def apply_hardcover(meta: BookMeta, hit) -> None:
     """Hardcover is curated. A strong title and author match can stand alone."""
     if hit is None:
@@ -564,6 +599,7 @@ def apply_hardcover(meta: BookMeta, hit) -> None:
 
     source_title = meta.file_title or meta.title or meta.filename
     if derivative_catalog_title(getattr(hit, "title", "") or "", source_title):
+        _discard_catalog(meta, "hardcover")
         meta.notes.append("The catalog match was a study guide or summary, so the file title stays.")
         return
     meta.hc_title = usable_text(hit.title)
@@ -605,6 +641,7 @@ def apply_open_library(meta: BookMeta, hit) -> None:
     original = meta.file_title or meta.title
     title = usable_text(_plain_quotes(hit.title or ""))
     if derivative_catalog_title(title or hit.title or "", original or meta.filename):
+        _discard_catalog(meta, "openlibrary")
         meta.notes.append("Open Library matched a study guide or summary, so the file title stays.")
         meta.catalog_rejected = True
         return
@@ -673,6 +710,7 @@ def apply_wikidata(meta: BookMeta, hit) -> None:
 
     source_title = meta.file_title or meta.title or meta.filename
     if derivative_catalog_title(getattr(hit, "title", "") or "", source_title):
+        _discard_catalog(meta, "wikidata")
         meta.notes.append("Wikidata matched a study guide or summary, so the file title stays.")
         return
     title = choose_title(meta.title, hit.title)
@@ -1100,12 +1138,14 @@ def _series_stem(name: str) -> str:
 
 
 def _dedupe_reason(reason: str) -> str:
-    """Drop a sentence that was printed twice in a row."""
+    """Drop a sentence that was already printed."""
     parts = [part.strip() for part in re.split(r"(?<=\.)\s+", str(reason or "")) if part.strip()]
     kept = []
+    seen = set()
     for part in parts:
-        if kept and part == kept[-1]:
+        if part in seen:
             continue
+        seen.add(part)
         kept.append(part)
     return " ".join(kept)
 

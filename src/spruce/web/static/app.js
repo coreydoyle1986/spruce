@@ -15,6 +15,14 @@
       return;
     }
     busy = true;
+    var submitter = event.submitter;
+    if (submitter && submitter.name) {
+      var carried = document.createElement("input");
+      carried.type = "hidden";
+      carried.name = submitter.name;
+      carried.value = submitter.value;
+      form.appendChild(carried);
+    }
     form.querySelectorAll("button").forEach(function (button) {
       button.disabled = true;
       if ((button.textContent || "") === "Spruce it up") button.textContent = "Sprucing";

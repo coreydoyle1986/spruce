@@ -1087,22 +1087,10 @@ def corroborate_library(metas: list) -> None:
                 continue
             shared = titles_at.get(str(meta.series_index), set())
             if len(shared) > 1:
-                curated = str(getattr(meta, "hc_index", "") or "") == str(meta.series_index) or str(getattr(meta, "opf_index", "") or "") == str(meta.series_index)
-                others = [
-                    other
-                    for other in group
-                    if other is not meta and str(other.series_index or "") == str(meta.series_index)
-                ]
-                other_curated = any(
-                    str(getattr(other, "hc_index", "") or "") == str(other.series_index)
-                    or str(getattr(other, "opf_index", "") or "") == str(other.series_index)
-                    for other in others
-                )
-                if not curated or other_curated:
-                    meta.needs_look = True
-                    if not any("share this series number" in note for note in meta.notes):
-                        meta.notes.append("Two different books share this series number, so this needs a look.")
-                    continue
+                meta.needs_look = True
+                if not any("share this series number" in note for note in meta.notes):
+                    meta.notes.append("Two different books share this series number, so this needs a look.")
+                continue
             stated = bool(meta.name_series or meta.opf_series or meta.ol_series or meta.wd_series or meta.series_source == "library")
             if not stated:
                 continue

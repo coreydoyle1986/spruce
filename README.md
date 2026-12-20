@@ -1,4 +1,4 @@
-# Spruce 1.0.2
+# Spruce 1.0.3
 
 Spruce cleans up a media library and resolves duplicates. It scans Movies, TV Shows, Books, Music, Audiobooks, and Photos, shows what is ready and what needs a look, and moves discarded copies to trash so a change can be undone.
 
@@ -35,7 +35,7 @@ Works on UGREEN, Synology, QNAP, Unraid, Linux, Windows, and Mac, wherever Docke
    docker compose up --build -d
    ```
 
-6. Open `http://192.168.1.20:8490`, create the first account, then confirm the folders in Settings. Those paths are the folders inside the container, usually `/libraries/movies` and the matching mounts. Turn on **Writable** only for a library you want Spruce to rename. Photos stay rename-read-only; an exact duplicate can still be moved to trash when Photos is writable.
+6. Open `http://192.168.1.20:8490`, create the first account, then confirm the folders in Settings. Those paths are the folders inside the container, usually `/libraries/movies` and the matching mounts. Turn on **Writable** only for a library you want Spruce to rename. The Photos mount is writable so **Spruce it up** can move duplicate photos into Quarantine. Photos stay rename-read-only.
 
 Do not forward port 8490 on the router.
 
@@ -43,7 +43,7 @@ Do not forward port 8490 on the router.
 
 - **Library** is one view with Movies, TV Shows, Books, Music, Audiobooks, and Photos. **Scan** reads the open tab and does not change files. **Rescan all** reads every configured library again. On a media tab a scan plans names and finds exact copies. On Photos it finds copies that match by bytes and photos that look alike. **Spruce it up** applies the ready names and cleanup for that tab. **Keep incoming**, **Keep existing**, and **Trash duplicate** move the discarded file into the library trash.
 - **History** lists renames and trashed files. Undo one item or a selected batch.
-- **Settings** saves folder paths and writable switches, optional TMDB and Hardcover keys (saved keys are never shown again), a full rescan, empty-folder cleanup, and database backup with an integrity check.
+- **Settings** saves folder paths and writable switches, the preferred subtitle language, optional TMDB and Hardcover keys (saved keys are never shown again), a full rescan, empty-folder cleanup, and database backup with an integrity check.
 
 A scan or apply job shows the current stage, the file being worked on, `X / Y`, elapsed time, and Cancel. Cancel returns you to the same page.
 
@@ -96,7 +96,7 @@ PYTHONPATH=src python -m pytest
 The Dockerfile uses `python:3.12-slim-bookworm`, which publishes `linux/amd64` and `linux/arm64`. Build both with:
 
 ```bash
-docker buildx build --platform linux/amd64,linux/arm64 -t spruce:1.0.2 .
+docker buildx build --platform linux/amd64,linux/arm64 -t spruce:1.0.3 .
 ```
 
 ## Release

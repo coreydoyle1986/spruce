@@ -327,7 +327,9 @@ def _files_to_hash(conn, library_id: str, pending, prefixes: list[str]):
         counts[size] = counts.get(size, 0) + 1
     chosen = []
     for row in pending:
-        if row["media_type"] == "photo" or counts.get(int(row["size_bytes"] or 0), 0) > 1:
+        relative = str(row["relative_path"] or "").casefold()
+        photo_library = relative.startswith("photos/") or relative.startswith("photo/")
+        if (row["media_type"] == "photo" and photo_library) or counts.get(int(row["size_bytes"] or 0), 0) > 1:
             chosen.append(row)
     return chosen
 
@@ -623,7 +625,12 @@ def scan_library(
         pending = conn.execute(
             """
             SELECT relative_path, size_bytes, media_type FROM files
-            WHERE library_id = ? AND missing = 0 AND sha256 = ''
+            WHERE library_id = ? AND missing = 0
+              AND (sha256 = '' OR (
+                    media_type = 'photo'
+                    AND (lower(relative_path) LIKE 'photos/%' OR lower(relative_path) LIKE 'photo/%')
+                    AND (phash_dct = '' OR color_sig = '')
+              ))
             ORDER BY relative_path
             """,
             (library_id,),
@@ -696,22 +703,23 @@ def scan_library(
                 settings.near_dupe_threshold,
                 prefixes=[scope_rel] if scope_rel else None,
             )
-        if thumb_cache is not None and tool in {"", "dupe"}:
-            _touch_scan(conn, scan_id, stage="duplicates", current_path="Previews")
-            try:
-                from keeper.thumbs import warm_duplicate_thumbnails
+        from keeper.folder_cleanup import queue_certain_duplicates, queue_folder_cleanup
 
-                warm_duplicate_thumbnails(
-                    conn,
-                    settings.library_root,
-                    thumb_cache,
-                    library_id,
-                    cancel,
-                    settings=settings,
-                    prefixes=[scope_rel] if scope_rel else None,
-                )
-            except Exception:
-                log_event(log, logging.WARNING, "Preview images were skipped", "scan.thumbs")
+        queue_certain_duplicates(
+            conn,
+            settings,
+            household_id,
+            library_id,
+            prefixes=[scope_rel] if scope_rel else None,
+        )
+        queue_folder_cleanup(
+            conn,
+            settings,
+            household_id,
+            library_id,
+            prefixes=[scope_rel] if scope_rel else prefixes,
+        )
+        conn.commit()
         from keeper.book_fix import save_series_unsure
 
         save_series_unsure(settings, list(series_stats.get("unsure_items") or []))
