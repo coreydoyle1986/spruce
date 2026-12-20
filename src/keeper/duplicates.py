@@ -4,7 +4,7 @@ import re
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 
-from keeper.hashing import aspect_close, color_similarity, hamming
+from keeper.hashing import aspect_close, color_similarity, hamming, same_color_mode
 from keeper.quality import choose_best, library_kind, quality_reason
 from keeper.timeutil import utcnow
 
@@ -70,7 +70,7 @@ def rebuild_duplicates(
     rows = list(
         conn.execute(
             """
-            SELECT id, sha256, phash, phash_dct, color_sig, pixel_hash, media_type, relative_path, mtime,
+            SELECT id, sha256, phash, phash_dct, color_sig, chroma, pixel_hash, media_type, relative_path, mtime,
                    size_bytes, width, height, exif_datetime, exif_make, exif_model, exif_lat, exif_lon
             FROM files
             WHERE library_id = ? AND missing = 0
@@ -107,6 +107,8 @@ def rebuild_duplicates(
             by_pixel[row["pixel_hash"]].append(row)
     for members in by_pixel.values():
         if len({member["sha256"] for member in members}) < 2:
+            continue
+        if not all(same_color_mode(_chroma(members[0]), _chroma(member)) for member in members[1:]):
             continue
         _insert_group(
             conn,
@@ -189,7 +191,16 @@ def _hash_int(value) -> int | None:
         return None
 
 
+def _chroma(row):
+    try:
+        return row["chroma"]
+    except (KeyError, IndexError, TypeError):
+        return None
+
+
 def _looks_alike(left, right, *, strict: bool) -> bool:
+    if not same_color_mode(_chroma(left), _chroma(right)):
+        return False
     left_d = _hash_int(left["phash"])
     right_d = _hash_int(right["phash"])
     if left_d is None or right_d is None:

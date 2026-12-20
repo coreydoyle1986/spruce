@@ -556,6 +556,7 @@ def _stored_series_entries(entries, fallback_name: str, fallback_index: str) -> 
 
 def _discard_catalog(meta: BookMeta, source: str) -> None:
     """Drop every field that came from a rejected catalog match, including its year."""
+    discarded_year = {"hardcover": meta.hc_year, "openlibrary": meta.ol_year, "wikidata": getattr(meta, "wd_year", None)}.get(source)
     if source == "hardcover":
         meta.hc_title = ""
         meta.hc_author = ""
@@ -576,11 +577,19 @@ def _discard_catalog(meta: BookMeta, source: str) -> None:
         meta.wd_series = ""
         meta.wd_index = ""
         meta.wd_year = None
-    if meta.year_source == source:
-        meta.year = meta.file_year if isinstance(meta.file_year, int) else (
-            meta.name_year if isinstance(getattr(meta, "name_year", None), int) else None
-        )
-        meta.year_source = "file" if meta.year == meta.file_year and isinstance(meta.file_year, int) else (
+    file_year = meta.file_year if isinstance(meta.file_year, int) else None
+    name_year = meta.name_year if isinstance(getattr(meta, "name_year", None), int) else None
+    fallback = file_year if file_year is not None else name_year
+    remaining = [year for year in (meta.hc_year, meta.ol_year, getattr(meta, "wd_year", None)) if isinstance(year, int)]
+    attributed = meta.year_source == source or (
+        isinstance(meta.year, int)
+        and isinstance(discarded_year, int)
+        and meta.year == discarded_year
+        and meta.year not in remaining
+    )
+    if attributed:
+        meta.year = fallback
+        meta.year_source = "file" if file_year is not None and meta.year == file_year else (
             "filename" if isinstance(meta.year, int) else ""
         )
     if meta.cover_source and source.casefold() in meta.cover_source.casefold():
@@ -774,6 +783,13 @@ def settle_confidence(meta: BookMeta) -> None:
         if (meta.series and meta.series_index) or (meta.catalog_no_series and not meta.series):
             meta.needs_look = False
             confirmed = True
+    source_title = meta.file_title or meta.title or meta.filename
+    if derivative_catalog_title(meta.hc_title or "", source_title):
+        _discard_catalog(meta, "hardcover")
+    if derivative_catalog_title(meta.ol_title or "", source_title):
+        _discard_catalog(meta, "openlibrary")
+    if derivative_catalog_title(meta.wd_title or "", source_title):
+        _discard_catalog(meta, "wikidata")
     _choose_year(meta)
     polish_book_title(meta)
     if meta.year_disputed or meta.truncated:
@@ -848,11 +864,12 @@ def _choose_year(meta: BookMeta) -> None:
         meta.year if meta.year_source == "filename" and isinstance(meta.year, int) else None
     )
     catalog = []
-    if isinstance(meta.hc_year, int):
+    source_title = meta.file_title or meta.title or meta.filename
+    if isinstance(meta.hc_year, int) and not derivative_catalog_title(meta.hc_title or "", source_title):
         catalog.append(("hardcover", meta.hc_year))
-    if isinstance(meta.ol_year, int):
+    if isinstance(meta.ol_year, int) and not derivative_catalog_title(meta.ol_title or "", source_title):
         catalog.append(("openlibrary", meta.ol_year))
-    if isinstance(getattr(meta, "wd_year", None), int):
+    if isinstance(getattr(meta, "wd_year", None), int) and not derivative_catalog_title(meta.wd_title or "", source_title):
         catalog.append(("wikidata", meta.wd_year))
     if catalog:
         consensus = _consensus_publication_year(meta, filename_year)
@@ -1137,12 +1154,32 @@ def _series_stem(name: str) -> str:
     return " ".join(words)
 
 
+def _confirmation_key(sentence: str) -> str:
+    match = re.match(r"(?i)^(Series .+? \S+) is confirmed by .+\.$", sentence.strip())
+    return match.group(1).casefold() if match else ""
+
+
 def _dedupe_reason(reason: str) -> str:
-    """Drop a sentence that was already printed."""
+    """Drop a sentence that was already printed, and keep the fullest series confirmation."""
     parts = [part.strip() for part in re.split(r"(?<=\.)\s+", str(reason or "")) if part.strip()]
+    best: dict[str, str] = {}
+    for part in parts:
+        key = _confirmation_key(part)
+        if not key:
+            continue
+        current = best.get(key)
+        if current is None or len(part) > len(current):
+            best[key] = part
     kept = []
     seen = set()
+    used = set()
     for part in parts:
+        key = _confirmation_key(part)
+        if key:
+            if key in used:
+                continue
+            part = best[key]
+            used.add(key)
         if part in seen:
             continue
         seen.add(part)

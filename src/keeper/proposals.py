@@ -1234,6 +1234,9 @@ def _assign_plans(
         if "mtime" in row.keys():
             book_meta.file_mtime = row["mtime"]
         apply_field_verdicts(book_meta)
+    from keeper.series_id import flag_series_collisions
+
+    flag_series_collisions(live)
     refreshed = []
     for row, reason, confidence, book_meta in pending_books:
         if book_meta is not None:

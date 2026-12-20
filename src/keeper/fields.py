@@ -1234,12 +1234,97 @@ def _episode_score(file_title: str, catalog_title: str, show_title: str) -> floa
     return _title_score(file_norm, catalog_norm)
 
 
+def _episode_fold_words(text: str) -> list[str]:
+    folded = re.sub(r"[^0-9a-z]+", " ", str(text or "").casefold())
+    return [word for word in folded.split() if word]
+
+
+def _release_only_episode_title(text: str) -> bool:
+    """True when the episode slot is only broadcast, source, audio, or codec tags."""
+    tokens = [token for token in re.split(r"[\s._-]+", str(text or "").strip()) if token]
+    if not tokens:
+        return False
+    source = re.compile(
+        r"(?i)^(?:1080p|720p|2160p|480p|bluray|blu-ray|bdrip|brrip|hdrip|webrip|web-?dl|webdl|"
+        r"dvdrip|hdtv|x264|x265|h264|h265|xvid|divx|ac3|eac3|aac|dts|flac|hevc|10bit|remux|proper|repack|"
+        r"dd|ddp)$"
+    )
+    cleaned = [token.strip("[](){}.,") for token in tokens]
+    signal = any(source.match(token) or any(ch.isdigit() for ch in token) for token in cleaned)
+    index = 0
+    while index < len(cleaned):
+        token = cleaned[index]
+        folded = token.casefold()
+        nxt = cleaned[index + 1].casefold() if index + 1 < len(cleaned) else ""
+        if folded in {"web", "dl"} and (folded == "dl" or nxt in {"dl", "rip"}):
+            index += 1
+            continue
+        if source.match(token):
+            index += 1
+            continue
+        if re.fullmatch(r"(?i)(?:dd|ddp|aac|ac3|eac3|dts)\d?", token) and nxt.isdigit():
+            index += 2
+            continue
+        if re.fullmatch(r"\d{1,2}", token):
+            index += 1
+            continue
+        if re.fullmatch(r"[A-Za-z]*\d[A-Za-z0-9]*", token) and re.search(r"[A-Za-z]", token):
+            index += 1
+            continue
+        if signal and token.isupper() and token.isalpha() and 2 <= len(token) <= 6:
+            index += 1
+            continue
+        return False
+    return True
+
+
+def _repeats_show_title(filename_title: str, show_title: str) -> bool:
+    """True when the episode slot repeats, truncates, or abbreviates the show title."""
+    show = _episode_fold_words(show_title)
+    words = _episode_fold_words(filename_title)
+    while words and (
+        any(ch.isdigit() for ch in words[-1])
+        or words[-1] in {"hdtv", "web", "dl", "aac", "ddp"}
+    ):
+        words.pop()
+    if not show or not words:
+        return False
+    if words == show:
+        return True
+    flat = " ".join(words)
+    show_flat = " ".join(show)
+    if show_flat.startswith(flat) and len(flat) >= 4 and flat != show_flat:
+        return True
+    if len(words) > len(show):
+        return False
+    for index, word in enumerate(words):
+        target = show[index]
+        if word == target:
+            continue
+        if target.startswith(word) and len(word) >= 2:
+            continue
+        if word.startswith(target) and any(ch.isdigit() for ch in word):
+            continue
+        return False
+    return len(words) < len(show) or any(len(word) < len(show[index]) for index, word in enumerate(words))
+
+
+def episode_slot_is_blank(filename_title: str, show_title: str = "") -> bool:
+    """Broadcast tags or a repeated show title are not an episode name."""
+    text = str(filename_title or "").strip()
+    if not text:
+        return True
+    return _release_only_episode_title(text) or _repeats_show_title(text, show_title)
+
+
 def resolve_episode(number: int | None, filename_title: str, episodes: dict[int, str], show_title: str = "") -> tuple[int | None, str]:
     """The episode title plus the catalog list beat a lone number. A tie stays unresolved."""
     if number is None:
         return None, "no episode number"
     if not episodes:
         return number, ""
+    if episode_slot_is_blank(filename_title, show_title):
+        filename_title = ""
     if not (filename_title or "").strip():
         if number not in episodes:
             return number, f"TMDB has no episode {number} in this season"

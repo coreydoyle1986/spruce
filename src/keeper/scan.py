@@ -629,7 +629,7 @@ def scan_library(
               AND (sha256 = '' OR (
                     media_type = 'photo'
                     AND (lower(relative_path) LIKE 'photos/%' OR lower(relative_path) LIKE 'photo/%')
-                    AND (phash_dct = '' OR color_sig = '')
+                    AND (phash_dct = '' OR color_sig = '' OR chroma IS NULL)
               ))
             ORDER BY relative_path
             """,

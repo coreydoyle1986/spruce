@@ -59,7 +59,7 @@
 <article class="card" data-suggestion="{{ item.id }}">
   <p class="muted">{% if item.ready %}Ready to spruce{% else %}Needs review · Needs a look{% endif %}</p>
   <p class="path"><strong>Now</strong> {{ item.path }}</p>
-  <p class="path"><strong>After</strong> {{ item.dest }}</p>
+  <p class="path"><strong>After</strong> {% if item.quarantine %}Quarantine (reversible in History){% else %}{{ item.dest }}{% endif %}</p>
   <p>{{ item.reason }}</p>
   {% if not item.ready and writable %}
   <form method="post" action="/cleanup/confirm">
@@ -87,6 +87,7 @@
       {% if item.existing_badge %}<span class="quality-badge">{{ item.existing_badge }}</span><br>{% endif %}
       {% if item.preview and item.keep_id %}<a href="/library/files/{{ item.keep_id }}/preview"><img src="/library/files/{{ item.keep_id }}/thumbnail" alt="Preview of {{ item.existing_path }}"></a><br>{% elif item.keep_badge %}<span class="file-badge">{{ item.keep_badge }}</span><br>{% endif %}
       <span class="path">{{ item.existing_path }}</span><br>{{ item.existing_size }} · {{ item.existing_when }}{% if item.existing_dims %} · {{ item.existing_dims }}{% endif %}
+      {% if item.existing_reason %}<br><span class="muted">{{ item.existing_reason }}</span>{% endif %}
     </p>
   </div>
   <div class="row">
@@ -96,14 +97,14 @@
       <input type="hidden" name="proposal_id" value="{{ item.proposal_id }}">
       <input type="hidden" name="kind" value="{{ kind }}">
       <input type="hidden" name="action" value="incoming">
-      <button type="submit" {% if kind == 'photo' and not photos_deletes %}disabled{% endif %}>Keep incoming</button>
+      <button {% if not item.keep_incoming %}class="secondary" {% endif %}type="submit" {% if kind == 'photo' and not photos_deletes %}disabled{% endif %}>Keep incoming</button>
     </form>
     <form method="post" action="/dupes/resolve">
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <input type="hidden" name="proposal_id" value="{{ item.proposal_id }}">
       <input type="hidden" name="kind" value="{{ kind }}">
       <input type="hidden" name="action" value="existing">
-      <button class="secondary" type="submit" {% if kind == 'photo' and not photos_deletes %}disabled{% endif %}>Keep existing</button>
+      <button {% if item.keep_incoming %}class="secondary" {% endif %}type="submit" {% if kind == 'photo' and not photos_deletes %}disabled{% endif %}>Keep existing</button>
     </form>
     {% else %}
     <form method="post" action="/dupes/resolve">
@@ -112,7 +113,7 @@
       <input type="hidden" name="keep_id" value="{{ item.keep_id }}">
       <input type="hidden" name="kind" value="{{ kind }}">
       <input type="hidden" name="action" value="incoming">
-      <button type="submit" {% if kind == 'photo' and not photos_deletes %}disabled{% endif %}>Keep incoming</button>
+      <button {% if not item.keep_incoming %}class="secondary" {% endif %}type="submit" {% if kind == 'photo' and not photos_deletes %}disabled{% endif %}>Keep incoming</button>
     </form>
     <form method="post" action="/dupes/resolve">
       <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -120,7 +121,7 @@
       <input type="hidden" name="keep_id" value="{{ item.keep_id }}">
       <input type="hidden" name="kind" value="{{ kind }}">
       <input type="hidden" name="action" value="existing">
-      <button class="secondary" type="submit" {% if kind == 'photo' and not photos_deletes %}disabled{% endif %}>Keep existing</button>
+      <button {% if item.keep_incoming %}class="secondary" {% endif %}type="submit" {% if kind == 'photo' and not photos_deletes %}disabled{% endif %}>Keep existing</button>
     </form>
     {% endif %}
   </div>

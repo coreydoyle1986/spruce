@@ -70,6 +70,34 @@ def dct_phash(image: Image.Image) -> int:
     return bits
 
 
+def mean_chroma(image: Image.Image) -> int:
+    """Mean max(R,G,B) - min(R,G,B) on a small thumbnail. Low values are grayscale."""
+    small = image.convert("RGB").resize((32, 32), Image.Resampling.LANCZOS)
+    total = 0
+    count = 0
+    for red, green, blue in small.getdata():
+        total += max(red, green, blue) - min(red, green, blue)
+        count += 1
+    if not count:
+        return 0
+    return int(round(total / count))
+
+
+def is_grayscale(chroma) -> bool:
+    try:
+        value = int(chroma)
+    except (TypeError, ValueError):
+        return False
+    return value <= 12
+
+
+def same_color_mode(left, right) -> bool:
+    """Color photos pair only with color photos. Grayscale pairs only with grayscale."""
+    if left is None or right is None or left == "" or right == "":
+        return True
+    return is_grayscale(left) == is_grayscale(right)
+
+
 def color_sig(image: Image.Image) -> str:
     """Compact RGB histogram used as a look-alike sanity check."""
     small = image.convert("RGB").resize((16, 16), Image.Resampling.LANCZOS)

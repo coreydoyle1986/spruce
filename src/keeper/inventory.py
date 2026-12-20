@@ -43,6 +43,7 @@ class IndexedFile:
     exif_lon: float | None = None
     phash_dct: str = ""
     color_sig: str = ""
+    chroma: int | None = None
 
 
 _VAGUE_TITLE = {"clip", "untitled", "sample", "trailer", "video", "movie", "extra", "extras", "test", "scene"}
@@ -150,12 +151,13 @@ def inspect_file(path: Path, relative: str, *, hashed: bool = True) -> IndexedFi
     pixels = ""
     dct = ""
     signature = ""
+    chroma = None
     gps = 0
     lat = lon = None
     digest = ""
     if hashed:
         if media_type == "photo":
-            width, height, exif_datetime, exif_make, exif_model, phash, pixels, gps, lat, lon, dct, signature = _photo_details(path)
+            width, height, exif_datetime, exif_make, exif_model, phash, pixels, gps, lat, lon, dct, signature, chroma = _photo_details(path)
         digest = sha256_file(path)
     return IndexedFile(
         relative_path=relative,
@@ -176,6 +178,7 @@ def inspect_file(path: Path, relative: str, *, hashed: bool = True) -> IndexedFi
         exif_lon=lon,
         phash_dct=dct or "",
         color_sig=signature or "",
+        chroma=chroma,
     )
 
 
@@ -199,7 +202,7 @@ def upsert_file(conn: sqlite3.Connection, settings_ids: tuple[str, str], item: I
                 size_bytes = ?, mtime = ?, media_type = ?, extension = ?, sha256 = ?,
                 phash = ?, width = ?, height = ?, exif_datetime = ?, exif_make = ?,
                 exif_model = ?, pixel_hash = ?, exif_gps = ?, exif_lat = ?, exif_lon = ?,
-                phash_dct = ?, color_sig = ?, missing = 0, indexed_at = ?
+                phash_dct = ?, color_sig = ?, chroma = ?, missing = 0, indexed_at = ?
             WHERE id = ?
             """,
             (
@@ -220,6 +223,7 @@ def upsert_file(conn: sqlite3.Connection, settings_ids: tuple[str, str], item: I
                 item.exif_lon,
                 item.phash_dct,
                 item.color_sig,
+                item.chroma,
                 now,
                 existing["id"],
             ),
@@ -231,8 +235,8 @@ def upsert_file(conn: sqlite3.Connection, settings_ids: tuple[str, str], item: I
         INSERT INTO files (
             id, household_id, library_id, relative_path, size_bytes, mtime, media_type,
             extension, sha256, phash, width, height, exif_datetime, exif_make, exif_model,
-            pixel_hash, exif_gps, exif_lat, exif_lon, phash_dct, color_sig, missing, indexed_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+            pixel_hash, exif_gps, exif_lat, exif_lon, phash_dct, color_sig, chroma, missing, indexed_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
         """,
         (
             file_id,
@@ -256,6 +260,7 @@ def upsert_file(conn: sqlite3.Connection, settings_ids: tuple[str, str], item: I
             item.exif_lon,
             item.phash_dct,
             item.color_sig,
+            item.chroma,
             now,
         ),
     )
@@ -376,14 +381,14 @@ def _photo_details(path: Path):
                     lat, lon = point
                     gps = True
             pixels = pixel_hash(image) or ""
-            from keeper.hashing import color_sig, dct_phash_hex
+            from keeper.hashing import color_sig, dct_phash_hex, mean_chroma
 
             return (
                 width, height, _normalize_exif_datetime(raw_dt), make, model, phash_hex(image), pixels, gps, lat, lon,
-                dct_phash_hex(image), color_sig(image),
+                dct_phash_hex(image), color_sig(image), mean_chroma(image),
             )
     except (UnidentifiedImageError, OSError, ValueError):
-        return None, None, None, None, None, None, "", False, None, None, "", ""
+        return None, None, None, None, None, None, "", False, None, None, "", "", None
 
 
 def _normalize_exif_datetime(value) -> str | None:

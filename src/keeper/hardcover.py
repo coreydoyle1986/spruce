@@ -17,7 +17,7 @@ import httpx
 
 HOST = "api.hardcover.app"
 URL = "https://api.hardcover.app/v1/graphql"
-USER_AGENT = "Spruce/1.0.3 (private household library; book series lookup)"
+USER_AGENT = "Spruce/1.0.4 (private household library; book series lookup)"
 _TOKEN_NAME = "hardcover.token"
 
 
@@ -494,6 +494,10 @@ def _best_book(books: list, title: str, author: str) -> HardcoverHit | None:
             continue
         hit = _hit_from_book(book, title, author, min_score=0.45)
         if hit is None:
+            continue
+        from keeper.epub import derivative_catalog_title
+
+        if derivative_catalog_title(hit.title or "", title):
             continue
         score = max(_title_score(title, hit.title), _subtitle_score(title, hit.title))
         if score < 0.84:

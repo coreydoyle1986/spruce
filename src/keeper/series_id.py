@@ -963,6 +963,29 @@ def apply_series_decision(meta) -> bool:
     return False
 
 
+def flag_series_collisions(metas: list) -> None:
+    """Two different books on one series number both need a look."""
+    from keeper.epub import _author_key, _fold
+
+    def author_of(meta) -> str:
+        return _author_key(getattr(meta, "author", "")) or _fold(getattr(meta, "author", ""))
+
+    groups: dict[tuple[str, str, str], list] = {}
+    for meta in metas:
+        if getattr(meta, "omnibus", False) or not meta.series or not meta.series_index:
+            continue
+        key = (author_of(meta), series_key(meta.series), str(meta.series_index).lstrip("0") or "0")
+        groups.setdefault(key, []).append(meta)
+    for members in groups.values():
+        titles = {_fold(meta.title) for meta in members if meta.title}
+        if len(titles) < 2:
+            continue
+        for meta in members:
+            meta.needs_look = True
+            if not any("share this series number" in note for note in meta.notes):
+                meta.notes.append("Two different books share this series number, so this needs a look.")
+
+
 def corroborate_library(metas: list) -> None:
     """Other books by the same author are a source. A series that is really a title is not."""
     from keeper.epub import _author_key, _fold

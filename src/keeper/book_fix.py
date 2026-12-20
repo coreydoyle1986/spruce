@@ -49,7 +49,7 @@ def fetch_cover(
             try:
                 response = client.get(
                     url,
-                    headers={"User-Agent": "Spruce/1.0.3 (private household library; book cover)"},
+                    headers={"User-Agent": "Spruce/1.0.4 (private household library; book cover)"},
                     follow_redirects=False,
                 )
             except httpx.HTTPError as exc:

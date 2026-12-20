@@ -700,7 +700,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             row, denied = require_user(request, conn)
             if denied:
                 return JSONResponse({"error": "Sign in."}, status_code=401)
-            return _progress(kconn)
+            response = JSONResponse(_progress(kconn))
+            _refresh_session(response, settings, request)
+            return response
         finally:
             kconn.close()
             conn.close()
@@ -1277,8 +1279,25 @@ def _set_session(response: RedirectResponse, settings: Settings, session_id: str
         httponly=True,
         samesite="lax",
         secure=settings.cookie_secure,
-        max_age=60 * 60 * 12,
+        max_age=_SESSION_MAX_AGE,
     )
+
+
+def _refresh_session(response, settings: Settings, request: Request) -> None:
+    cookie = request.cookies.get("spruce_session")
+    if not cookie:
+        return
+    response.set_cookie(
+        "spruce_session",
+        cookie,
+        httponly=True,
+        samesite="lax",
+        secure=settings.cookie_secure,
+        max_age=_SESSION_MAX_AGE,
+    )
+
+
+_SESSION_MAX_AGE = 60 * 60 * 24 * 7
 
 
 def _kind(value: str) -> str:
@@ -1484,11 +1503,13 @@ def _cleanup_cards(kconn, kind: str, look: str) -> list[dict]:
             continue
         if look == "review" and ready:
             continue
+        quarantine = reason.startswith("Quarantine:")
         cards.append(
             {
                 "id": row["id"],
                 "path": row["relative_path"],
                 "dest": row["dest_relative_path"],
+                "quarantine": quarantine,
                 "reason": re.sub(r"\s*\[\[(?:tmdb|poster):.+?\]\]", "", reason),
                 "ready": ready,
                 "size": filesize(int(row["size_bytes"] or 0)),
@@ -1589,6 +1610,58 @@ def _disk_facts(settings, relative: str) -> tuple[str, str]:
         return _fact_labels(stat.st_size, _iso_mtime(stat.st_mtime))
     except Exception:
         return "", ""
+
+
+def _rank_duplicate_sides(kconn, row, sides, kind: str) -> dict:
+    """Rank a title-matched pair and put the quality reason on the winner."""
+    from keeper.quality import badge_for, choose_best, quality_reason
+
+    incoming = {
+        "file_id": row["file_id"],
+        "relative_path": row["relative_path"],
+        "size_bytes": row["size_bytes"],
+        "media_type": row["media_type"],
+        "width": 0,
+        "height": 0,
+    }
+    existing_id = (sides or {}).get("existing_id") or ""
+    existing = {
+        "file_id": existing_id or "existing",
+        "relative_path": (sides or {}).get("existing_path") or "",
+        "size_bytes": 0,
+        "media_type": row["media_type"],
+        "width": 0,
+        "height": 0,
+    }
+    if kconn is not None:
+        found = kconn.execute(
+            "SELECT id, relative_path, size_bytes, media_type, width, height FROM files WHERE id = ?",
+            (row["file_id"],),
+        ).fetchone()
+        if found is not None:
+            incoming.update({key: found[key] for key in ("relative_path", "size_bytes", "media_type", "width", "height")})
+        if existing_id:
+            other = kconn.execute(
+                "SELECT id, relative_path, size_bytes, media_type, width, height FROM files WHERE id = ?",
+                (existing_id,),
+            ).fetchone()
+            if other is not None:
+                existing.update({key: other[key] for key in ("relative_path", "size_bytes", "media_type", "width", "height")})
+                existing["file_id"] = other["id"]
+    winner_id = choose_best([incoming, existing], kind)
+    keep_incoming = winner_id == incoming["file_id"]
+    winner = incoming if keep_incoming else existing
+    loser = existing if keep_incoming else incoming
+    exact = str(row["reason"] or "").startswith("Exact copy of ")
+    reason = quality_reason(winner, loser, kind)
+    return {
+        "keep_incoming": keep_incoming,
+        "reason": reason,
+        "incoming_reason": reason if keep_incoming else "",
+        "existing_reason": "" if keep_incoming else reason,
+        "incoming_badge": badge_for(incoming, winner_id, exact=exact),
+        "existing_badge": badge_for(existing, winner_id, exact=exact),
+    }
 
 
 def _duplicate_sides(row, reason: str, kconn=None, settings=None) -> dict | None:
@@ -1737,7 +1810,9 @@ def _duplicate_cards(kconn, kind: str, settings=None) -> list[dict]:
                     "existing_when": existing_facts["when_label"],
                     "existing_dims": existing_facts["dimension_label"],
                     "reason": quality_reason(keep, extra, mapped),
-                    "incoming_reason": quality_reason(keep, extra, mapped),
+                    "incoming_reason": "",
+                    "existing_reason": quality_reason(keep, extra, mapped),
+                    "keep_incoming": False,
                     "incoming_badge": badge_for(extra, keep_id, exact=exact),
                     "existing_badge": badge_for(keep, keep_id, exact=exact),
                     "match_label": "Ready to spruce · Exact (bytes)" if exact else "Ready to spruce · same picture",
@@ -1770,6 +1845,7 @@ def _duplicate_cards(kconn, kind: str, settings=None) -> list[dict]:
         if kind and mapped != kind and not (kind == "movie" and media == "video" and mapped == "movie"):
             continue
         sides = _duplicate_sides(row, row["reason"] or "", kconn, settings)
+        ranked = _rank_duplicate_sides(kconn, row, sides, mapped)
         incoming_size, incoming_when = _fact_labels(row["size_bytes"], row["mtime"])
         cards.append(
             {
@@ -1783,10 +1859,16 @@ def _duplicate_cards(kconn, kind: str, settings=None) -> list[dict]:
                 "existing_path": (sides or {}).get("existing_path") or _prefix_case(row["dest_relative_path"], row["relative_path"]),
                 "existing_size": (sides or {}).get("existing_size") or "Size not recorded",
                 "existing_when": (sides or {}).get("existing_when") or "Date not recorded",
-                "reason": row["reason"],
+                "reason": ranked["reason"],
+                "incoming_reason": ranked["incoming_reason"],
+                "existing_reason": ranked["existing_reason"],
+                "incoming_badge": ranked["incoming_badge"],
+                "existing_badge": ranked["existing_badge"],
+                "keep_incoming": ranked["keep_incoming"],
                 "match_label": "Exact (bytes)" if str(row["reason"] or "").startswith("Exact copy of ") else "Duplicate",
                 "preview": _image_preview(row["relative_path"], media),
                 "file_badge": "" if _image_preview(row["relative_path"], media) else _file_badge(row["relative_path"], media),
+                "keep_badge": "" if _image_preview((sides or {}).get("existing_path") or "", media) else _file_badge((sides or {}).get("existing_path") or "", media),
                 "ready": str(row["reason"] or "").startswith("Exact copy of "),
             }
         )
@@ -1817,8 +1899,15 @@ def _lookalike_groups(kconn, settings) -> list[dict]:
             copy = dict(member)
             copy["badge"] = badge_for(member, winner["file_id"], exact=False)
             copy["keep"] = member["file_id"] == winner["file_id"]
-            copy["reason"] = "" if copy["keep"] else quality_reason(winner, member, "photo")
+            copy["reason"] = ""
             enriched.append(copy)
+        losers = [member for member in members if member["file_id"] != winner["file_id"]]
+        if losers:
+            rival = max(losers, key=lambda member: (int(member.get("width") or 0) * int(member.get("height") or 0), int(member.get("size_bytes") or 0)))
+            winner_reason = quality_reason(winner, rival, "photo")
+            for copy in enriched:
+                if copy["keep"]:
+                    copy["reason"] = winner_reason
         groups.append({**item, "members": enriched, "keep_id": winner["file_id"]})
     return groups
 

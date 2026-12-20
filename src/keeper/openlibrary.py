@@ -16,7 +16,7 @@ import httpx
 
 HOST = "openlibrary.org"
 SEARCH_URL = "https://openlibrary.org/search.json"
-USER_AGENT = "Spruce/1.0.3 (private household library; metadata fallback)"
+USER_AGENT = "Spruce/1.0.4 (private household library; metadata fallback)"
 _WORK = re.compile(r"^/works/OL\d+W$")
 _AUTHOR = re.compile(r"^/authors/OL\d+A$")
 _SERIES = re.compile(r"^/series/OL\d+L$")
@@ -97,6 +97,10 @@ class HttpOpenLibrary:
             hit = OpenLibraryHit(
                 hit.title, found_author, hit.year, hit.series, hit.series_index, cover_id=hit.cover_id
             )
+        from keeper.epub import derivative_catalog_title
+
+        if derivative_catalog_title(hit.title or "", title):
+            return None
         matched_by = "isbn" if isbn else "title"
         confident = matched_by == "isbn" or _title_author_match(title, author_query(query_author), hit)
         return OpenLibraryHit(

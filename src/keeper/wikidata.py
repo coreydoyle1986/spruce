@@ -18,7 +18,7 @@ import httpx
 
 QUERY_URL = "https://query.wikidata.org/sparql"
 ACTION_URL = "https://www.wikidata.org/w/api.php"
-USER_AGENT = "Spruce/1.0.3 (private household library; +https://www.wikidata.org/wiki/Wikidata:Data_access)"
+USER_AGENT = "Spruce/1.0.4 (private household library; +https://www.wikidata.org/wiki/Wikidata:Data_access)"
 _QUERY_HOST = "query.wikidata.org"
 _ACTION_HOST = "www.wikidata.org"
 _SMALL = {"a", "an", "the", "of", "and", "or", "in", "on", "to", "for"}
@@ -151,6 +151,10 @@ class HttpWikidata:
             if not author_ok and wanted and wanted not in _fold(row["description"]):
                 continue
             if not author_ok and not names and wanted not in _fold(row["description"]):
+                continue
+            from keeper.epub import derivative_catalog_title
+
+            if derivative_catalog_title(str(row.get("title") or ""), title):
                 continue
             description = row["description"].casefold()
             score = 0
@@ -535,6 +539,10 @@ def _choose(payload: dict, title: str, author: str) -> WikidataHit | None:
         if not isinstance(row, dict):
             continue
         work = _cell(row, "work")
+        from keeper.epub import derivative_catalog_title
+
+        if work and derivative_catalog_title(_cell(row, "workLabel") or "", title):
+            continue
         if work:
             works.setdefault(work, []).append(row)
     if not works:
