@@ -285,29 +285,83 @@ def _paths_for(settings, selected, scope_rel: str, start) -> list[tuple]:
     return paths
 
 
+def _refresh_file_stats(conn, settings, household_id: str, library_id: str, prefixes: list[str]) -> None:
+    """Update size and date after names. Series writes can change a book without a new hash."""
+    from keeper.media_path import resolve_media_path
+
+    rows = conn.execute(
+        """
+        SELECT relative_path FROM files
+        WHERE library_id = ? AND missing = 0
+        ORDER BY relative_path
+        """,
+        (library_id,),
+    ).fetchall()
+    for row in rows:
+        relative = row["relative_path"]
+        if prefixes and not _under_prefixes(relative, prefixes):
+            continue
+        try:
+            path = resolve_media_path(settings, relative)
+            item = inspect_file(path, relative, hashed=False)
+        except (OSError, PathSafetyError):
+            continue
+        upsert_file(conn, (household_id, library_id), item)
+    conn.commit()
+
+
+def _files_to_hash(conn, library_id: str, pending, prefixes: list[str]):
+    """Hash photos fully. Hash a non-photo only when another present file shares its size."""
+    rows = conn.execute(
+        """
+        SELECT relative_path, size_bytes, media_type FROM files
+        WHERE library_id = ? AND missing = 0
+        """,
+        (library_id,),
+    ).fetchall()
+    if prefixes:
+        rows = [row for row in rows if _under_prefixes(row["relative_path"], prefixes)]
+    counts: dict[int, int] = {}
+    for row in rows:
+        size = int(row["size_bytes"] or 0)
+        counts[size] = counts.get(size, 0) + 1
+    chosen = []
+    for row in pending:
+        if row["media_type"] == "photo" or counts.get(int(row["size_bytes"] or 0), 0) > 1:
+            chosen.append(row)
+    return chosen
+
+
 def _delete_unhashed_proposals(conn, library_id: str, prefixes: list[str]) -> None:
-    folders = [item.rstrip("/") for item in prefixes if item]
-    if not folders:
-        conn.execute(
-            """
-            DELETE FROM proposals
-            WHERE library_id = ? AND status = 'pending' AND source_sha256 = ''
-            """,
-            (library_id,),
-        )
+    """Drop pending proposals only for files that should have been hashed and were not."""
+    rows = conn.execute(
+        """
+        SELECT id, relative_path, size_bytes, media_type, sha256 FROM files
+        WHERE library_id = ? AND missing = 0
+        """,
+        (library_id,),
+    ).fetchall()
+    scoped = [row for row in rows if not prefixes or _under_prefixes(row["relative_path"], prefixes)]
+    counts: dict[int, int] = {}
+    for row in scoped:
+        size = int(row["size_bytes"] or 0)
+        counts[size] = counts.get(size, 0) + 1
+    failed = [
+        row["id"]
+        for row in scoped
+        if not row["sha256"]
+        and (row["media_type"] == "photo" or counts.get(int(row["size_bytes"] or 0), 0) > 1)
+    ]
+    if not failed:
         return
-    for folder in folders:
-        like = folder.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "/%"
-        conn.execute(
-            """
-            DELETE FROM proposals
-            WHERE status = 'pending' AND source_sha256 = '' AND file_id IN (
-                SELECT id FROM files
-                WHERE library_id = ? AND (relative_path = ? OR relative_path LIKE ? ESCAPE '\\')
-            )
-            """,
-            (library_id, folder, like),
-        )
+    marks = ",".join("?" for _ in failed)
+    conn.execute(
+        f"""
+        DELETE FROM proposals
+        WHERE status = 'pending' AND source_sha256 = '' AND file_id IN ({marks})
+        """,
+        failed,
+    )
 
 
 def _with_subtitle_note(note: str, conn, settings, client, selected, scope_rel: str) -> str:
@@ -553,6 +607,8 @@ def scan_library(
         )
         jobs = enqueue_caption_jobs(conn, household_id, library_id)
         _touch_scan(conn, scan_id, proposals_created=proposals, files_seen=seen, files_total=total)
+        plan_prefixes = [scope_rel] if scope_rel else prefixes
+        _refresh_file_stats(conn, settings, household_id, library_id, plan_prefixes)
         if stop_after == "names":
             from keeper.book_fix import save_series_unsure
 
@@ -566,7 +622,7 @@ def scan_library(
 
         pending = conn.execute(
             """
-            SELECT relative_path FROM files
+            SELECT relative_path, size_bytes, media_type FROM files
             WHERE library_id = ? AND missing = 0 AND sha256 = ''
             ORDER BY relative_path
             """,
@@ -579,6 +635,7 @@ def scan_library(
                 for row in pending
                 if _under_prefixes(row["relative_path"], limit)
             ]
+        pending = _files_to_hash(conn, library_id, pending, limit)
         _touch_scan(
             conn,
             scan_id,
@@ -629,6 +686,7 @@ def scan_library(
             bypass_cache=False,
             on_progress=_proposal_progress,
         )
+        _refresh_file_stats(conn, settings, household_id, library_id, plan_prefixes)
         _touch_scan(conn, scan_id, stage="duplicates", current_path="")
         with transaction(conn):
             exact, near = rebuild_duplicates(

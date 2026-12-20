@@ -11,9 +11,8 @@
   {% if user %}
   <div class="shell">
     <nav class="nav" id="nav">
-      <a class="brand" href="/">
+      <a class="brand" href="/" aria-label="spruce">
         <img src="/static/favicon.svg" alt="">
-        spruce
       </a>
       <a class="item {% if section == 'cleanup' %}active{% endif %}" href="/">Library</a>
       <a class="item {% if section == 'history' %}active{% endif %}" href="/history">History</a>
@@ -26,8 +25,11 @@
     </nav>
     <main class="main">
       <div class="top">
-        <button class="secondary mobile-toggle" type="button" id="menu">Menu</button>
-        <div class="row">
+        <div class="top-start">
+          <button class="secondary mobile-toggle" type="button" id="menu">Menu</button>
+        </div>
+        <a class="wordmark" href="/">spruce</a>
+        <div class="top-actions">
           <a class="button secondary" href="/theme/{{ 'dark' if theme != 'dark' else 'light' }}?next={{ (request.url.path ~ ('?' ~ request.url.query if request.url.query else '')) | urlencode }}">{{ 'Light' if theme == 'dark' else 'Dark' }}</a>
         </div>
       </div>

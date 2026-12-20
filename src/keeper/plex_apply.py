@@ -428,6 +428,7 @@ def _apply_one(settings: Settings, conn: sqlite3.Connection, proposal_id: str, a
     main_target = moves[0][1]
     new_relative = _dest_display(settings, main_target)
     prop = conn.execute("SELECT file_id, household_id, library_id FROM proposals WHERE id = ?", (proposal_id,)).fetchone()
+    _claim_relative_path(conn, prop["file_id"], new_relative)
     conn.execute("UPDATE files SET relative_path = ? WHERE id = ?", (new_relative, prop["file_id"]))
     conn.execute(
         "UPDATE proposals SET status = 'applied', applied_at = ? WHERE id = ?",
@@ -552,6 +553,33 @@ def _journal(conn, action: str, proposal_id: str, library_key: str, src: str, de
     )
 
 
+def _claim_relative_path(conn, file_id: str, relative: str) -> None:
+    """Free a destination path held by a stale missing row so the rename can be stored."""
+    current = conn.execute("SELECT library_id FROM files WHERE id = ?", (file_id,)).fetchone()
+    if current is None:
+        return
+    occupant = conn.execute(
+        """
+        SELECT id, missing FROM files
+        WHERE library_id = ? AND relative_path = ? AND id != ?
+        """,
+        (current["library_id"], relative, file_id),
+    ).fetchone()
+    if occupant is None or not occupant["missing"]:
+        return
+    conn.execute(
+        "UPDATE files SET relative_path = ?, missing = 1 WHERE id = ?",
+        (f"{relative}#retired-{occupant['id']}", occupant["id"]),
+    )
+    conn.execute(
+        """
+        UPDATE proposals SET status = 'archived', decided_at = ?
+        WHERE file_id = ? AND status IN ('pending', 'approved')
+        """,
+        (utcnow(), occupant["id"]),
+    )
+
+
 def _verify_source(path: Path, file_row) -> None:
     if not path.is_file():
         raise SourceChanged("That file is no longer in the library.")
@@ -615,6 +643,19 @@ def _subtitle_files(src: Path) -> list[Path]:
     return found
 
 
+def _single_video_folder(src: Path) -> bool:
+    """True when this folder holds only one video, so every subtitle belongs with it."""
+    try:
+        videos = [
+            item
+            for item in src.parent.iterdir()
+            if item.is_file() and item.suffix.lower() in _VIDEO
+        ]
+    except OSError:
+        return False
+    return len(videos) == 1
+
+
 def _matched_subtitles(src: Path) -> list[Path]:
     """Stem matches, plus the only subtitle beside the video."""
     stems = _name_stems(src)
@@ -625,6 +666,8 @@ def _matched_subtitles(src: Path) -> list[Path]:
         if any(item.stem == stem or item.name.startswith(stem + ".") for stem in stems)
     ]
     if not matched and len(subtitles) == 1:
+        matched = list(subtitles)
+    if _single_video_folder(src):
         matched = list(subtitles)
     # A same-stem .idx/.sub pair follows the language named on either file.
     foreign_stems = {item.stem.casefold() for item in matched if _foreign_subtitle(item)}
@@ -645,6 +688,8 @@ def _foreign_subtitles(src: Path) -> list[Path]:
         if any(item.stem == stem or item.name.startswith(stem + ".") for stem in stems)
     ]
     if not matched and len(subtitles) == 1:
+        matched = list(subtitles)
+    if _single_video_folder(src):
         matched = list(subtitles)
     foreign_stems = {item.stem.casefold() for item in matched if _foreign_subtitle(item)}
     return sorted(
@@ -959,6 +1004,7 @@ def trash_leftover_copy(
                 shown_from = file_row["relative_path"]
                 os.rename(src, dest)
                 _journal(conn, "move", proposal_id, library.key or "library", shown_from, dest_relative, actor)
+                _claim_relative_path(conn, file_row["id"], dest_relative)
                 conn.execute("UPDATE files SET relative_path = ? WHERE id = ?", (dest_relative, file_row["id"]))
         conn.execute(
             "UPDATE proposals SET status = 'rejected', decided_at = ? WHERE id = ?",

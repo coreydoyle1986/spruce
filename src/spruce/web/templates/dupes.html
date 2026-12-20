@@ -2,7 +2,7 @@
 {% block title %}Dupes · Spruce{% endblock %}
 {% block content %}
 <h1>Dupes</h1>
-<p class="muted">Same bytes are not proof two files are the same work. SHA-256 marks an exact copy. Compare the files, then keep the one you want. The other file goes to trash and can be undone.</p>
+<p class="muted">Exact copies are matched by bytes; different formats or qualities are matched by title. Compare the files, then keep the one you want. The other file goes to trash and can be undone.</p>
 <div class="tabs row">
   <a class="{% if not kind %}active{% endif %}" href="/dupes">All</a>
   {% for key, label in kinds.items() %}

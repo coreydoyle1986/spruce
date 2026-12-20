@@ -6,7 +6,10 @@ from pathlib import PurePosixPath
 _FORBIDDEN = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 _RESERVED = re.compile(r"(?i)^(con|prn|aux|nul|com[1-9]|lpt[1-9])$")
 _EXT = re.compile(r"^\.[A-Za-z0-9]{1,8}$")
-_MAX_RELATIVE = 180
+_MAX_RELATIVE = 1024
+_NAME_LIMIT = 200
+_BYTE_LIMIT = 255
+_YEAR_TAIL = re.compile(r"^(?P<body>.*?)(?P<year> \((?:19|20)\d{2}\))$")
 
 
 _DIRTY = re.compile(r"[{}\[\]]|('key'|\"key\")|/series/|OL\d+L")
@@ -37,26 +40,92 @@ def destination_ok(relative: str) -> bool:
     return True
 
 
-def fit_component(value: str, limit: int = 255) -> str:
-    """Keep a path component within a byte limit, including the year and extension."""
-    text = sanitize_segment(value, limit=limit)
-    raw = text.encode("utf-8")
-    if len(raw) <= limit:
+def _fits(text: str, limit: int) -> bool:
+    return len(text) <= limit and len(text.encode("utf-8")) <= _BYTE_LIMIT
+
+
+def trim_to_words(text: str, limit: int, *, partial_word: bool = False) -> str:
+    """Cut text to a character limit on a space or comma, never mid-word."""
+    cleaned = " ".join(str(text or "").split())
+    if limit <= 0:
+        return ""
+    if len(cleaned) <= limit and len(cleaned.encode("utf-8")) <= _BYTE_LIMIT:
+        return cleaned
+    room = min(limit, len(cleaned))
+    while room > 0 and len(cleaned[:room].encode("utf-8")) > _BYTE_LIMIT:
+        room -= 1
+    if room <= 0:
+        return ""
+    if len(cleaned) <= room:
+        return cleaned
+    window = cleaned[:room]
+    if cleaned[room] not in " \t,;:":
+        comma = window.rfind(",")
+        space = window.rfind(" ")
+        cut = max(comma, space)
+        if cut <= 0:
+            if not partial_word:
+                return ""
+            window = window.rstrip(" .")
+        else:
+            window = window[:cut]
+    return trim_dangling(window)
+
+
+def _fit_stem(stem: str, room: int, *, partial_word: bool = True) -> str:
+    """Shorten a path stem on a word boundary and keep a trailing year when it fits."""
+    text = " ".join(str(stem or "").split())
+    if room <= 0:
+        return ""
+    if len(text) <= room and len(text.encode("utf-8")) <= _BYTE_LIMIT:
         return text
-    match = re.search(r"(\s\((?:19|20)\d{2}\))(\.[A-Za-z0-9]{1,8})?$", text)
-    suffix = match.group(0) if match else ""
-    if not suffix:
-        stem, ext = _split_ext(text)
-        suffix = ext
-        head = stem
-    else:
-        head = text[: -len(suffix)]
-    budget = max(1, limit - len(suffix.encode("utf-8")))
-    encoded = head.encode("utf-8")[:budget]
-    while encoded and encoded[-1] & 0xC0 == 0x80:
-        encoded = encoded[:-1]
-    trimmed = encoded.decode("utf-8", errors="ignore").rstrip(" .-") or "Untitled"
-    return f"{trimmed}{suffix}"
+    dated = _YEAR_TAIL.match(text)
+    if dated and len(dated.group("year")) < room:
+        body_room = room - len(dated.group("year"))
+        body = trim_to_words(dated.group("body"), body_room, partial_word=partial_word)
+        if body:
+            fitted = f"{body}{dated.group('year')}"
+            if _fits(fitted, room):
+                return fitted
+    return trim_to_words(text, room, partial_word=partial_word)
+
+
+def fit_component(value: str, limit: int = _NAME_LIMIT) -> str:
+    """Keep a path component within the name cap, including the year and extension."""
+    return sanitize_segment(value, limit=limit)
+
+
+def _clean_piece(value: str) -> str:
+    text = str(value).replace("/", " ").replace("\\", " ").replace("{", " ").replace("}", " ").replace("[", " ").replace("]", " ")
+    text = _FORBIDDEN.sub(" ", text)
+    return re.sub(r"\s+", " ", text).strip(" .")
+
+
+def episode_filename(show_title: str, label: str, heading: str, ext: str, limit: int = _NAME_LIMIT) -> str:
+    """Build a TV episode filename. Drop a stub episode title instead of cutting mid-word."""
+    suffix = ext if str(ext).startswith(".") else f".{ext}"
+    show = sanitize_segment(show_title, limit=max(limit, _BYTE_LIMIT))
+    mark = _clean_piece(label) or "S00E00"
+    title = _clean_piece(heading)
+    base = f"{show} - {mark}"
+    if title:
+        full = f"{base} - {title}{suffix}"
+        if _fits(full, limit):
+            return full
+        room = limit - len(base) - 3 - len(suffix)
+        if room >= 10:
+            trimmed = trim_to_words(title, room)
+            if trimmed and len(trimmed) >= 10:
+                candidate = f"{base} - {trimmed}{suffix}"
+                if _fits(candidate, limit):
+                    return candidate
+    short = f"{base}{suffix}"
+    if _fits(short, limit):
+        return short
+    tail = f" - {mark}{suffix}"
+    room = max(1, limit - len(tail))
+    trimmed_show = _fit_stem(show, room, partial_word=True) or "Untitled"
+    return f"{trimmed_show}{tail}"
 
 
 def trim_dangling(text: str) -> str:
@@ -77,10 +146,8 @@ def trim_dangling(text: str) -> str:
     return cleaned.strip()
 
 
-def sanitize_segment(value: str, limit: int = 80) -> str:
-    text = str(value).replace("/", " ").replace("\\", " ").replace("{", " ").replace("}", " ").replace("[", " ").replace("]", " ")
-    text = _FORBIDDEN.sub(" ", text)
-    text = re.sub(r"\s+", " ", text).strip(" .")
+def sanitize_segment(value: str, limit: int = _NAME_LIMIT) -> str:
+    text = _clean_piece(value)
     if not text or text in {".", ".."}:
         return "Untitled"
     stem, ext = _split_ext(text)
@@ -90,8 +157,12 @@ def sanitize_segment(value: str, limit: int = 80) -> str:
     if _RESERVED.fullmatch(stem):
         stem = f"{stem}_file"
     room = max(1, limit - len(ext))
-    if len(stem) > room:
-        stem = trim_dangling(stem[:room]) or "Untitled"
+    if len(stem) > room or not _fits(f"{stem}{ext}", limit):
+        stem = _fit_stem(stem, room, partial_word=True) or "Untitled"
+    fitted = f"{stem}{ext}"
+    if _fits(fitted, limit):
+        return fitted
+    stem = _fit_stem(stem, max(1, min(room, limit - len(ext))), partial_word=True) or "Untitled"
     return f"{stem}{ext}"
 
 
@@ -120,13 +191,13 @@ def clamp_relative(relative: str, limit: int = _MAX_RELATIVE) -> str:
             stem = dated.group("body")
             year = dated.group("year")
         if len(stem) > 16:
-            cut = stem[: max(8, len(stem) // 2)]
-            stem = (cut.rsplit(" ", 1)[0] if " " in cut else cut).strip(" .(") or "file"
+            cut = _fit_stem(stem, max(8, len(stem) // 2), partial_word=True)
+            stem = cut or "file"
             parts[-1] = f"{stem}{year}{ext}"
         elif len(parts) > 1:
             del parts[-2]
         else:
-            parts[-1] = f"{(stem or 'file')[:12]}{ext}"[:limit]
+            parts[-1] = f"{_fit_stem(stem or 'file', 12, partial_word=True) or 'file'}{ext}"[:limit]
             break
     return "/".join(parts)
 

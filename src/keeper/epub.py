@@ -11,6 +11,21 @@ from pathlib import Path
 
 _MAX_MEMBER = 2_000_000
 _JUNK = {"unknown", "untitled", "title", "author", "none", "n/a", "na", "ebook", "epub"}
+_DERIVATIVE = re.compile(
+    r"summary\s*&\s*study guide|study guide|summary of|book summary|cliff notes|cliffsnotes|"
+    r"sparknotes|workbook|reading guide|companion guide|literary analysis|key takeaways|"
+    r"\btrivia\b|by\s+.+\s+summary",
+    re.IGNORECASE,
+)
+
+
+def derivative_catalog_title(catalog_title: str, source_title: str = "") -> bool:
+    """True when a catalog title is a study guide or summary and the source file is not."""
+    catalog = str(catalog_title or "")
+    source = str(source_title or "")
+    if not catalog or not _DERIVATIVE.search(catalog):
+        return False
+    return not _DERIVATIVE.search(source)
 
 
 @dataclass
@@ -547,6 +562,10 @@ def apply_hardcover(meta: BookMeta, hit) -> None:
 
     from keeper.series_id import catalog_series_pair, parse_catalog_series_entries
 
+    source_title = meta.file_title or meta.title or meta.filename
+    if derivative_catalog_title(getattr(hit, "title", "") or "", source_title):
+        meta.notes.append("The catalog match was a study guide or summary, so the file title stays.")
+        return
     meta.hc_title = usable_text(hit.title)
     meta.hc_author = usable_text(hit.author)
     series_name, embedded_index = catalog_series_pair(usable_text(hit.series))
@@ -585,6 +604,10 @@ def apply_open_library(meta: BookMeta, hit) -> None:
 
     original = meta.file_title or meta.title
     title = usable_text(_plain_quotes(hit.title or ""))
+    if derivative_catalog_title(title or hit.title or "", original or meta.filename):
+        meta.notes.append("Open Library matched a study guide or summary, so the file title stays.")
+        meta.catalog_rejected = True
+        return
     meta.ol_title = title
     meta.ol_isbn = getattr(hit, "matched_by", "") == "isbn"
     if isinstance(getattr(hit, "cover_id", None), int):
@@ -648,6 +671,10 @@ def apply_wikidata(meta: BookMeta, hit) -> None:
     from keeper.names import usable_text
     from keeper.wikidata import choose_title, folder_name
 
+    source_title = meta.file_title or meta.title or meta.filename
+    if derivative_catalog_title(getattr(hit, "title", "") or "", source_title):
+        meta.notes.append("Wikidata matched a study guide or summary, so the file title stays.")
+        return
     title = choose_title(meta.title, hit.title)
     if title:
         meta.title = title
@@ -1072,31 +1099,51 @@ def _series_stem(name: str) -> str:
     return " ".join(words)
 
 
+def _dedupe_reason(reason: str) -> str:
+    """Drop a sentence that was printed twice in a row."""
+    parts = [part.strip() for part in re.split(r"(?<=\.)\s+", str(reason or "")) if part.strip()]
+    kept = []
+    for part in parts:
+        if kept and part == kept[-1]:
+            continue
+        kept.append(part)
+    return " ".join(kept)
+
+
 def describe(meta: BookMeta) -> tuple[str, str]:
-    if meta.needs_look or meta.omnibus:
+    verdicts = list(getattr(meta, "field_verdicts", []) or [])
+    flagged = (
+        meta.needs_look
+        or meta.omnibus
+        or meta.year_disputed
+        or any(getattr(item, "verdict", "") == "NEEDS LOOK" for item in verdicts)
+    )
+    notes = list(meta.notes)
+    if not flagged:
+        notes = [note for note in notes if "needs a look" not in str(note).casefold()]
+    if flagged:
         reason = "Book suggestion from the file."
-        if meta.notes:
-            reason = f"{reason} {' '.join(meta.notes)}"
+        if notes:
+            reason = f"{reason} {' '.join(notes)}"
         if "needs a look" not in reason.lower():
             reason += " This needs a look."
-        return reason[:2000], "review"
-    verdicts = list(getattr(meta, "field_verdicts", []) or [])
+        return _dedupe_reason(reason)[:2000], "review"
     if verdicts and all(item.verdict in {"PASS", "unverified"} for item in verdicts):
         reason = "Book suggestion from the file."
-        if meta.notes:
-            reason = f"{reason} {' '.join(meta.notes)}"
-        return reason[:2000], "high"
-    if any("No catalog matched this book" in note for note in meta.notes):
+        if notes:
+            reason = f"{reason} {' '.join(notes)}"
+        return _dedupe_reason(reason)[:2000], "high"
+    if any("No catalog matched this book" in note for note in notes):
         reason = "Book suggestion from the file."
-        if meta.notes:
-            reason = f"{reason} {' '.join(meta.notes)}"
-        return reason[:2000], "high"
-    confirmed = any("confirmed by" in note or "nothing contradicts" in note for note in meta.notes)
-    if not meta.series and not meta.needs_look and not meta.omnibus and any("catalog record has no series" in note for note in meta.notes):
+        if notes:
+            reason = f"{reason} {' '.join(notes)}"
+        return _dedupe_reason(reason)[:2000], "high"
+    confirmed = any("confirmed by" in note or "nothing contradicts" in note for note in notes)
+    if not meta.series and not meta.needs_look and not meta.omnibus and any("catalog record has no series" in note for note in notes):
         reason = "Book suggestion from the file."
-        if meta.notes:
-            reason = f"{reason} {' '.join(meta.notes)}"
-        return reason[:2000], "high"
+        if notes:
+            reason = f"{reason} {' '.join(notes)}"
+        return _dedupe_reason(reason)[:2000], "high"
     if meta.series and not meta.needs_look and not meta.omnibus and confirmed:
         origin = {
             "filename": "the filename",
@@ -1107,9 +1154,9 @@ def describe(meta: BookMeta) -> tuple[str, str]:
         }.get(meta.series_source, "the file")
         confidence = "high"
         reason = f"Book suggestion from {origin}."
-        if meta.notes:
-            reason = f"{reason} {' '.join(meta.notes)}"
-        return reason[:2000], confidence
+        if notes:
+            reason = f"{reason} {' '.join(notes)}"
+        return _dedupe_reason(reason)[:2000], confidence
     if _file_states_its_shelf(meta):
         origin = "the file" if meta.series_source == "file" else "the filename"
         confidence = "high"
@@ -1129,11 +1176,11 @@ def describe(meta: BookMeta) -> tuple[str, str]:
         origin = "the file"
         confidence = "review"
     reason = f"Book suggestion from {origin}."
-    if meta.notes:
-        reason = f"{reason} {' '.join(meta.notes)}"
+    if notes:
+        reason = f"{reason} {' '.join(notes)}"
     if confidence == "review" and "needs a look" not in reason:
         reason += " This needs a look."
-    return reason[:2000], confidence
+    return _dedupe_reason(reason)[:2000], confidence
 
 
 def _fill_or_compare(meta: BookMeta, field_name: str, incoming: str, source_field: str) -> None:

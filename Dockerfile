@@ -18,7 +18,7 @@ RUN chmod a+r /entrypoint.py \
     && chmod -R a+rX /app
 
 LABEL org.opencontainers.image.title="spruce" \
-      org.opencontainers.image.version="1.0.1" \
+      org.opencontainers.image.version="1.0.2" \
       org.opencontainers.image.description="Self-hosted NAS media library cleanup and duplicate manager."
 
 EXPOSE 8490

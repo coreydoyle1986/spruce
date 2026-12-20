@@ -382,7 +382,8 @@ def _normalize_exif_datetime(value) -> str | None:
 
 
 def _iso_mtime(stamp: float) -> str:
-    return datetime.fromtimestamp(stamp, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    """Keep microseconds so a same-size rewrite is still a changed file."""
+    return datetime.fromtimestamp(stamp, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
 def _clean_text(value) -> str | None:

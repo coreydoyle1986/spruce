@@ -2,7 +2,7 @@
 {% block title %}Library · Spruce{% endblock %}
 {% block content %}
 <h1>Library</h1>
-<p class="muted">{% if kind == 'photo' %}Scan looks for copies that match by bytes and photos that look alike.{% elif writable %}Scan looks through this library. Spruce it up applies the ready names and cleanup.{% else %}Renaming is off until this library is writable in Settings.{% endif %} Same bytes are not proof two files are the same work.</p>
+<p class="muted">{% if kind == 'photo' %}Scan looks for copies that match by bytes and photos that look alike.{% elif writable %}Scan looks through this library. Spruce it up applies the ready names and cleanup.{% else %}Renaming is off until this library is writable in Settings.{% endif %} Exact copies are matched by bytes; different formats or qualities are matched by title.</p>
 <div class="tabs row">
   {% for key, label in kinds.items() %}
   <a class="{% if kind == key %}active{% endif %}" href="/cleanup?kind={{ key }}">{{ label }}{% if tab_counts.get(key) %} ({{ tab_counts.get(key) }}){% endif %}</a>
@@ -39,15 +39,17 @@
   <a class="{% if not look %}active{% endif %}" href="/cleanup?kind={{ kind }}">All ({{ counts.all }})</a>
   <a class="{% if look == 'ready' %}active{% endif %}" href="/cleanup?kind={{ kind }}&look=ready">Ready ({{ counts.ready }})</a>
   <a class="{% if look == 'review' %}active{% endif %}" href="/cleanup?kind={{ kind }}&look=review">Needs review ({{ counts.review }})</a>
+  <a class="{% if look == 'duplicates' %}active{% endif %}" href="/cleanup?kind={{ kind }}&look=duplicates">Duplicates ({{ counts.duplicates }})</a>
 </div>
 {% endif %}
+{% if last_scan %}<p class="muted last-scan">{{ last_scan }}</p>{% endif %}
 {% if kind == 'photo' and not photos_deletes %}
 <p class="card">Photos is mounted read-only, so copies stay where they are.</p>
 {% endif %}
 {% if not configured %}
 <p class="card">This library folder is not set yet. Add it in Settings.</p>
 {% elif not items and not lookalikes %}
-<p class="card">Nothing waiting in this view. Scan this library to look for names and copies.</p>
+<p class="card">{% if last_scan %}Nothing waiting in this view.{% else %}Nothing waiting in this view. Scan this library to look for names and copies.{% endif %}</p>
 {% endif %}
 {% set ns = namespace(section="") %}
 {% for item in items %}
@@ -77,12 +79,12 @@
   <div class="dup-compare">
     <p>
       <strong>Incoming file</strong><br>
-      {% if item.file_id %}<a href="/library/files/{{ item.file_id }}/preview"><img src="/library/files/{{ item.file_id }}/thumbnail" alt="Preview of {{ item.incoming_path }}"></a><br>{% endif %}
+      {% if item.preview and item.file_id %}<a href="/library/files/{{ item.file_id }}/preview"><img src="/library/files/{{ item.file_id }}/thumbnail" alt="Preview of {{ item.incoming_path }}"></a><br>{% endif %}
       <span class="path">{{ item.incoming_path }}</span><br>{{ item.incoming_size }} · {{ item.incoming_when }}{% if item.incoming_dims %} · {{ item.incoming_dims }}{% endif %}
     </p>
     <p>
       <strong>Existing file</strong><br>
-      {% if item.keep_id %}<a href="/library/files/{{ item.keep_id }}/preview"><img src="/library/files/{{ item.keep_id }}/thumbnail" alt="Preview of {{ item.existing_path }}"></a><br>{% endif %}
+      {% if item.preview and item.keep_id %}<a href="/library/files/{{ item.keep_id }}/preview"><img src="/library/files/{{ item.keep_id }}/thumbnail" alt="Preview of {{ item.existing_path }}"></a><br>{% endif %}
       <span class="path">{{ item.existing_path }}</span><br>{{ item.existing_size }} · {{ item.existing_when }}{% if item.existing_dims %} · {{ item.existing_dims }}{% endif %}
     </p>
   </div>
@@ -102,13 +104,6 @@
       <input type="hidden" name="action" value="existing">
       <button class="secondary" type="submit" {% if kind == 'photo' and not photos_deletes %}disabled{% endif %}>Keep existing</button>
     </form>
-    <form method="post" action="/dupes/resolve">
-      <input type="hidden" name="csrf" value="{{ csrf }}">
-      <input type="hidden" name="proposal_id" value="{{ item.proposal_id }}">
-      <input type="hidden" name="kind" value="{{ kind }}">
-      <input type="hidden" name="action" value="trash">
-      <button class="danger" type="submit" {% if kind == 'photo' and not photos_deletes %}disabled{% endif %}>Trash duplicate</button>
-    </form>
     {% else %}
     <form method="post" action="/dupes/resolve">
       <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -125,14 +120,6 @@
       <input type="hidden" name="kind" value="{{ kind }}">
       <input type="hidden" name="action" value="existing">
       <button class="secondary" type="submit" {% if kind == 'photo' and not photos_deletes %}disabled{% endif %}>Keep existing</button>
-    </form>
-    <form method="post" action="/dupes/resolve">
-      <input type="hidden" name="csrf" value="{{ csrf }}">
-      <input type="hidden" name="file_id" value="{{ item.file_id }}">
-      <input type="hidden" name="keep_id" value="{{ item.keep_id }}">
-      <input type="hidden" name="kind" value="{{ kind }}">
-      <input type="hidden" name="action" value="trash">
-      <button class="danger" type="submit" {% if kind == 'photo' and not photos_deletes %}disabled{% endif %}>Trash duplicate</button>
     </form>
     {% endif %}
   </div>

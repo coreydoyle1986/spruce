@@ -68,6 +68,19 @@ KIND_LIBRARY = {
     "audiobook": "audiobooks",
     "photo": "photos",
 }
+DISPLAY_PREFIX = {
+    "movies": "Movies",
+    "movie": "Movies",
+    "tv": "TV Shows",
+    "tv shows": "TV Shows",
+    "books": "Books",
+    "book": "Books",
+    "music": "Music",
+    "audiobooks": "Audiobooks",
+    "audiobook": "Audiobooks",
+    "photos": "Photos",
+    "photo": "Photos",
+}
 LIBRARY_KIND = {value: key for key, value in KIND_LIBRARY.items()}
 STAGE_LABELS = {
     "listing": "Indexing files",
@@ -317,7 +330,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             library_fix_summary(kconn, ids["library_id"], kind, 0, app.state.keeper)
             ready_ids = {
                 item["id"]
-                for item in _library_items(_cleanup_cards(kconn, kind, ""), _duplicate_cards(kconn, kind), "ready")
+                for item in _library_items(_cleanup_cards(kconn, kind, ""), _duplicate_cards(kconn, kind, app.state.keeper), "ready")
                 if item.get("row") == "rename" and item.get("ready")
             }
             rows = []
@@ -401,6 +414,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 return denied
             entries = _history(kconn, settings.timezone)
             page, pages, window = _page(entries, request.query_params.get("page"))
+            window = [
+                {**item, "from_path": display_library_path(item.get("from_path") or ""), "to_path": display_library_path(item.get("to_path") or "")}
+                for item in window
+            ]
             return render(
                 request,
                 "history.html",
@@ -697,15 +714,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             kind = _kind(request.query_params.get("kind") or "movie")
             look = _look(request.query_params.get("look") or "")
             all_cards = [] if kind == "photo" else _cleanup_cards(kconn, kind, "")
-            duplicates = _duplicate_cards(kconn, kind)
+            duplicates = _duplicate_cards(kconn, kind, app.state.keeper)
             lookalikes = _lookalike_groups(kconn, app.state.keeper) if kind == "photo" else []
-            rename_rows = [
-                item for item in _library_items(all_cards, duplicates, "") if item.get("row") == "rename"
-            ]
+            all_items = _library_items(all_cards, duplicates, "")
+            rename_rows = [item for item in all_items if item.get("row") == "rename"]
             ready = sum(1 for item in rename_rows if item["ready"])
-            counts = {"all": len(rename_rows), "ready": ready, "review": len(rename_rows) - ready}
+            counts = {
+                "all": len(all_items),
+                "ready": ready,
+                "review": len(rename_rows) - ready,
+                "duplicates": len(all_items) - len(rename_rows),
+            }
             items = _library_items(all_cards, duplicates, look)
+            waiting = counts["all"] if kind != "photo" else len(duplicates) + len(lookalikes)
             page, pages, window = _page(items, request.query_params.get("page"))
+            window = [_display_item(item) for item in window]
+            lookalikes = [_display_lookalike(item) for item in lookalikes]
             library = _library_for_kind(app.state.keeper, kind)
             photos = next((item for item in libraries_for(app.state.keeper) if item.kind == "photo"), None)
             return render(
@@ -730,7 +754,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     "total": len(items),
                     "writable": bool(library and library.writable),
                     "configured": bool(library and library.enabled),
-                    "notice": _banner_notice(kconn, request.query_params.get("notice", "")),
+                    "notice": _banner_notice(kconn, request.query_params.get("notice", ""), kind),
+                    "last_scan": _last_scan_line(kconn, kind, waiting),
                     "error": _banner_error(kconn, request.query_params.get("error", "")),
                     "progress": _progress(kconn),
                     "cleanup_url": cleanup_url,
@@ -747,10 +772,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return ""
         return str(scan["error"] or "The scan stopped with a problem.")
 
-    def _banner_notice(kconn, notice: str) -> str:
-        if _latest_scan_error(kconn) and notice == "Scan started.":
+    def _banner_notice(kconn, notice: str, kind: str = "") -> str:
+        if notice != "Scan started.":
+            return notice
+        if _latest_scan_error(kconn):
             return ""
-        return notice
+        if app.state.scanner.running():
+            return notice
+        ids = ensure_instance(kconn, app.state.keeper)
+        scan = latest_scan(kconn, ids["library_id"])
+        if scan is None or scan["status"] != "completed":
+            return notice
+        return _scan_finished_notice(kconn, kind or "movie", scan, app.state.keeper)
 
     def _banner_error(kconn, error: str) -> str:
         return error or _latest_scan_error(kconn)
@@ -1005,7 +1038,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     "missing": False,
                     "file_id": found["id"],
                     "name": Path(found["relative_path"]).name,
-                    "path": found["relative_path"],
+                    "path": display_library_path(found["relative_path"]),
                     **file_facts(found),
                 },
             )
@@ -1166,7 +1199,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 return render(
                     request,
                     "lookalike_confirm.html",
-                    {"user": row, "csrf": row["csrf_token"], "section": "cleanup", "trash": trash, "kept": [str(item) for item in kept if item]},
+                    {
+                        "user": row,
+                        "csrf": row["csrf_token"],
+                        "section": "cleanup",
+                        "trash": [{**dict(item), "relative_path": display_library_path(item["relative_path"])} for item in trash],
+                        "kept": [str(item) for item in kept if item],
+                    },
                 )
             if not trash:
                 return RedirectResponse("/cleanup?kind=photo&notice=Nothing+to+remove.+Kept+photos+stay.", status_code=303)
@@ -1222,6 +1261,8 @@ def _look(value: str) -> str:
         return "ready"
     if value == "review":
         return "review"
+    if value == "duplicates":
+        return "duplicates"
     return ""
 
 
@@ -1254,6 +1295,68 @@ def _elapsed(started: str) -> str:
     return f"{seconds // 60}m {seconds % 60}s"
 
 
+def _tab_file_count(kconn, kind: str) -> int:
+    scope = KIND_LIBRARY.get(kind, "")
+    if not scope:
+        return 0
+    row = kconn.execute(
+        """
+        SELECT COUNT(*) AS n FROM files
+        WHERE missing = 0 AND (lower(relative_path) = lower(?) OR lower(relative_path) LIKE lower(?))
+        """,
+        (scope, scope + "/%"),
+    ).fetchone()
+    return int(row["n"] if row is not None else 0)
+
+
+def _tab_completed_scan(kconn, kind: str):
+    scope = KIND_LIBRARY.get(kind, "")
+    return kconn.execute(
+        """
+        SELECT * FROM scans
+        WHERE status = 'completed' AND (scope = '' OR lower(scope) = lower(?))
+        ORDER BY finished_at DESC, started_at DESC, rowid DESC
+        LIMIT 1
+        """,
+        (scope,),
+    ).fetchone()
+
+
+def _scan_finished_notice(kconn, kind: str, scan, settings=None) -> str:
+    label = KIND_LABELS.get(kind, "this library")
+    seen = int(scan["files_seen"] or 0)
+    scope = str(scan["scope"] or "")
+    tab_scope = KIND_LIBRARY.get(kind, "")
+    if scope and tab_scope and scope.casefold() != tab_scope.casefold():
+        seen = _tab_file_count(kconn, kind)
+    if kind == "photo":
+        waiting = len(_duplicate_cards(kconn, "photo", settings))
+        if settings is not None:
+            waiting += len(_lookalike_groups(kconn, settings))
+    else:
+        waiting = len(_library_items(_cleanup_cards(kconn, kind, ""), _duplicate_cards(kconn, kind, settings), ""))
+    checked = f"{seen:,}"
+    if waiting:
+        noun = "item" if waiting == 1 else "items"
+        return f"Scan finished — checked {checked} files in {label}, {waiting} {noun} waiting."
+    return f"Scan finished — checked {checked} files in {label}, no issues found."
+
+
+def _last_scan_line(kconn, kind: str, waiting: int) -> str:
+    if waiting:
+        return ""
+    scan = _tab_completed_scan(kconn, kind)
+    if scan is None:
+        return ""
+    when = local_time(scan["finished_at"] or scan["started_at"] or "")
+    files = int(scan["files_seen"] or 0)
+    scope = str(scan["scope"] or "")
+    tab_scope = KIND_LIBRARY.get(kind, "")
+    if not scope or (tab_scope and scope.casefold() != tab_scope.casefold()):
+        files = _tab_file_count(kconn, kind)
+    return f"Last scanned {when} · {files} files checked · all clean"
+
+
 def _library_items(cards: list[dict], duplicates: list[dict], look: str) -> list[dict]:
     taken = set()
     for card in duplicates:
@@ -1284,6 +1387,8 @@ def _library_items(cards: list[dict], duplicates: list[dict], look: str) -> list
         return ready
     if look == "review":
         return review
+    if look == "duplicates":
+        return dupes
     return ready + dupes + review
 
 
@@ -1291,10 +1396,10 @@ def _tab_counts(kconn, settings) -> dict[str, int]:
     counts = {}
     for kind in KIND_LABELS:
         if kind == "photo":
-            counts[kind] = len(_duplicate_cards(kconn, "photo")) + len(_lookalike_groups(kconn, settings))
+            counts[kind] = len(_duplicate_cards(kconn, "photo", settings)) + len(_lookalike_groups(kconn, settings))
             continue
         cards = _cleanup_cards(kconn, kind, "")
-        duplicates = _duplicate_cards(kconn, kind)
+        duplicates = _duplicate_cards(kconn, kind, settings)
         counts[kind] = len(_library_items(cards, duplicates, ""))
     return counts
 
@@ -1326,8 +1431,12 @@ def _cleanup_cards(kconn, kind: str, look: str) -> list[dict]:
     ).fetchall()
     cards = []
     for row in rows:
-        reason = str(row["reason"] or "")
-        ready = row["confidence"] == "high" and not reason.startswith("Couldn't identify")
+        reason = _clean_reason(str(row["reason"] or ""))
+        ready = (
+            row["confidence"] == "high"
+            and not reason.startswith("Couldn't identify")
+            and "needs a look" not in reason.casefold()
+        )
         if look == "ready" and not ready:
             continue
         if look == "review" and ready:
@@ -1357,7 +1466,89 @@ def _library_for_kind(settings, kind: str):
     return mixed
 
 
-def _duplicate_sides(row, reason: str, kconn=None) -> dict | None:
+def _clean_reason(reason: str) -> str:
+    text = re.sub(r"\s*\[\[(?:tmdb|poster):.+?\]\]", "", str(reason or ""))
+    parts = [part.strip() for part in re.split(r"(?<=\.)\s+", text) if part.strip()]
+    kept = []
+    for part in parts:
+        if kept and part == kept[-1]:
+            continue
+        kept.append(part)
+    return " ".join(kept)
+
+
+def display_library_path(path: str) -> str:
+    """Show the same library prefix on Now and After for every tab."""
+    text = str(path or "").replace("\\", "/")
+    if not text:
+        return ""
+    head, sep, tail = text.partition("/")
+    shown = DISPLAY_PREFIX.get(head.casefold())
+    if not shown:
+        return text
+    return shown + (sep + tail if sep else "")
+
+
+def _display_item(item: dict) -> dict:
+    row = dict(item)
+    for key in ("path", "dest", "incoming_path", "existing_path"):
+        if row.get(key):
+            row[key] = display_library_path(row[key])
+    return row
+
+
+def _display_lookalike(item: dict) -> dict:
+    row = dict(item)
+    members = []
+    for member in row.get("members") or []:
+        copy = dict(member)
+        if copy.get("relative_path"):
+            copy["relative_path"] = display_library_path(copy["relative_path"])
+        members.append(copy)
+    row["members"] = members
+    return row
+
+
+def _prefix_case(path: str, sample: str) -> str:
+    left = str(path or "").replace("\\", "/").split("/", 1)
+    right = str(sample or "").replace("\\", "/").split("/", 1)
+    if left and right and left[0].casefold() == right[0].casefold():
+        return right[0] + (f"/{left[1]}" if len(left) > 1 else "")
+    return path
+
+
+def _fact_labels(size_bytes, mtime, exif_datetime=None, width=None, height=None) -> tuple[str, str]:
+    from doyle.keeper_mod import file_facts
+
+    facts = file_facts(
+        {
+            "size_bytes": size_bytes or 0,
+            "mtime": mtime or "",
+            "exif_datetime": exif_datetime,
+            "width": width,
+            "height": height,
+        }
+    )
+    return facts["size_label"], facts["when_label"]
+
+
+def _disk_facts(settings, relative: str) -> tuple[str, str]:
+    if settings is None or not relative:
+        return "", ""
+    try:
+        from keeper.inventory import _iso_mtime
+        from keeper.media_path import resolve_media_path
+
+        path = resolve_media_path(settings, relative)
+        if not path.is_file():
+            return "", ""
+        stat = path.stat()
+        return _fact_labels(stat.st_size, _iso_mtime(stat.st_mtime))
+    except Exception:
+        return "", ""
+
+
+def _duplicate_sides(row, reason: str, kconn=None, settings=None) -> dict | None:
     match = re.search(r"Possible duplicate of (.+?)\. Choose which copy", reason or "")
     kept = ""
     if match:
@@ -1370,30 +1561,52 @@ def _duplicate_sides(row, reason: str, kconn=None) -> dict | None:
             kept = str(reason)[len("Exact copy of ") :].rstrip(".")
     if not kept:
         return None
+    incoming_path = row["relative_path"]
+    existing_path = _prefix_case(kept, incoming_path)
+    existing_id = ""
     existing_size = ""
     existing_when = ""
     if kconn is not None:
         other = kconn.execute(
             """
-            SELECT f.size_bytes, f.mtime
+            SELECT f.id, f.relative_path, f.size_bytes, f.mtime, f.exif_datetime, f.width, f.height,
+                   p.dest_relative_path
             FROM files f
             LEFT JOIN proposals p ON p.file_id = f.id
             WHERE f.missing = 0
               AND (lower(f.relative_path) = lower(?) OR lower(p.dest_relative_path) = lower(?))
+            ORDER BY CASE WHEN lower(f.relative_path) = lower(?) THEN 0 ELSE 1 END
             LIMIT 1
             """,
-            (kept, kept),
+            (kept, kept, kept),
         ).fetchone()
         if other is not None:
-            existing_size = filesize(int(other["size_bytes"] or 0))
-            existing_when = other["mtime"] or ""
+            existing_id = other["id"]
+            if str(other["relative_path"] or "").casefold() == kept.casefold():
+                existing_path = other["relative_path"]
+            else:
+                existing_path = _prefix_case(kept, other["relative_path"] or incoming_path)
+            existing_size, existing_when = _fact_labels(
+                other["size_bytes"], other["mtime"], other["exif_datetime"], other["width"], other["height"]
+            )
+        if not existing_size:
+            source = other["relative_path"] if other is not None else kept
+            existing_size, existing_when = _disk_facts(settings, source)
+            if not existing_size:
+                existing_size, existing_when = _disk_facts(settings, kept)
+    if not existing_size:
+        existing_size = "Size not recorded"
+    if not existing_when:
+        existing_when = "Date not recorded"
+    incoming_size, incoming_when = _fact_labels(row["size_bytes"], row["mtime"])
     return {
-        "incoming_path": row["relative_path"],
-        "incoming_size": filesize(int(row["size_bytes"] or 0)),
-        "incoming_when": row["mtime"] or "",
-        "existing_path": kept,
+        "incoming_path": incoming_path,
+        "incoming_size": incoming_size,
+        "incoming_when": incoming_when,
+        "existing_path": existing_path,
         "existing_size": existing_size,
         "existing_when": existing_when,
+        "existing_id": existing_id,
     }
 
 
@@ -1407,7 +1620,7 @@ def _duplicate_kind(media: str, path: str) -> str:
     return "movie"
 
 
-def _duplicate_cards(kconn, kind: str) -> list[dict]:
+def _duplicate_cards(kconn, kind: str, settings=None) -> list[dict]:
     from doyle.keeper_mod import file_facts
     from keeper.duplicates import choose_keep, choose_pixel_keep
 
@@ -1458,6 +1671,7 @@ def _duplicate_cards(kconn, kind: str) -> list[dict]:
                     "existing_dims": existing_facts["dimension_label"],
                     "reason": "Same file contents.",
                     "match_label": "Look-alike (pixels)" if group_kind == "pixel" else "Exact (bytes)",
+                    "preview": mapped == "photo",
                 }
             )
     rows = kconn.execute(
@@ -1482,20 +1696,23 @@ def _duplicate_cards(kconn, kind: str) -> list[dict]:
         mapped = _duplicate_kind(media, path)
         if kind and mapped != kind and not (kind == "movie" and media == "video" and mapped == "movie"):
             continue
-        sides = _duplicate_sides(row, row["reason"] or "")
+        sides = _duplicate_sides(row, row["reason"] or "", kconn, settings)
+        incoming_size, incoming_when = _fact_labels(row["size_bytes"], row["mtime"])
         cards.append(
             {
                 "proposal_id": row["id"],
                 "file_id": row["file_id"],
+                "keep_id": (sides or {}).get("existing_id") or "",
                 "kind": mapped,
                 "incoming_path": row["relative_path"],
-                "incoming_size": filesize(int(row["size_bytes"] or 0)),
-                "incoming_when": row["mtime"] or "Date not recorded",
-                "existing_path": (sides or {}).get("existing_path") or row["dest_relative_path"],
-                "existing_size": (sides or {}).get("existing_size") or "",
-                "existing_when": (sides or {}).get("existing_when") or "",
+                "incoming_size": incoming_size,
+                "incoming_when": incoming_when,
+                "existing_path": (sides or {}).get("existing_path") or _prefix_case(row["dest_relative_path"], row["relative_path"]),
+                "existing_size": (sides or {}).get("existing_size") or "Size not recorded",
+                "existing_when": (sides or {}).get("existing_when") or "Date not recorded",
                 "reason": row["reason"],
                 "match_label": "Exact (bytes)" if str(row["reason"] or "").startswith("Exact copy of ") else "Duplicate",
+                "preview": mapped == "photo",
             }
         )
     return cards

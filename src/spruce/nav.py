@@ -3,7 +3,7 @@
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 KINDS = {"movie", "tv", "book", "music", "audiobook", "photo"}
-LOOKS = {"", "ready", "review", "high"}
+LOOKS = {"", "ready", "review", "high", "duplicates"}
 PAGES = {"/", "/cleanup", "/history", "/settings"}
 
 
@@ -33,7 +33,7 @@ def safe_next(value: str, default: str = "/cleanup") -> str:
     if path in {"/", "/cleanup"}:
         if kind in KINDS:
             kept["kind"] = kind
-        if look in {"ready", "review"}:
+        if look in {"ready", "review", "duplicates"}:
             kept["look"] = look
     for key in ("notice", "error", "page"):
         if query.get(key):
@@ -46,7 +46,7 @@ def cleanup_url(kind: str = "", look: str = "", **extra: str) -> str:
     query = {}
     if kind in KINDS:
         query["kind"] = kind
-    if look in {"ready", "review"}:
+    if look in {"ready", "review", "duplicates"}:
         query["look"] = look
     for key, value in extra.items():
         if value:

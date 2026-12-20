@@ -16,7 +16,7 @@ import httpx
 
 HOST = "openlibrary.org"
 SEARCH_URL = "https://openlibrary.org/search.json"
-USER_AGENT = "Spruce/1.0.1 (private household library; metadata fallback)"
+USER_AGENT = "Spruce/1.0.2 (private household library; metadata fallback)"
 _WORK = re.compile(r"^/works/OL\d+W$")
 _AUTHOR = re.compile(r"^/authors/OL\d+A$")
 _SERIES = re.compile(r"^/series/OL\d+L$")
@@ -340,6 +340,12 @@ def _choose_doc(docs: list, wanted_title: str, isbn: str) -> dict | None:
     rows = [doc for doc in docs if isinstance(doc, dict) and (doc.get("title") or doc.get("author_name"))]
     if not rows:
         return None
+    from keeper.epub import derivative_catalog_title
+
+    kept = [doc for doc in rows if not derivative_catalog_title(str(doc.get("title") or ""), wanted_title)]
+    if not kept:
+        return None
+    rows = kept
     if isbn:
         digits = re.sub(r"[^0-9Xx]", "", isbn).upper()
         for doc in rows:

@@ -492,7 +492,11 @@ def _year(meta, allow_reprints: bool = False, trust_identity: bool = False) -> F
         earliest = min(catalog_by_year)
         originals = [item for item in catalog_by_year if item <= earliest + 1]
         reprints = [item for item in catalog_by_year if item >= earliest + 5]
-        if len(agreed) == 1:
+        original = _original_year_over_reprint(catalog_by_year, file_years)
+        if original is not None:
+            year = original
+            passed = True
+        elif len(agreed) == 1:
             year = agreed[0]
             passed = True
         elif allow_reprints and originals and (
@@ -563,15 +567,19 @@ def _year(meta, allow_reprints: bool = False, trust_identity: bool = False) -> F
                 passed = True
                 disagreed = ""
         elif not file_years and catalog_by_year:
-            preferred = None
-            for label in ("Wikidata", "Hardcover"):
-                for item, labels in catalog_by_year.items():
-                    if label in labels:
-                        preferred = item
+            original = _original_year_over_reprint(catalog_by_year, file_years)
+            if original is not None:
+                year = original
+            else:
+                preferred = None
+                for label in ("Wikidata", "Hardcover"):
+                    for item, labels in catalog_by_year.items():
+                        if label in labels:
+                            preferred = item
+                            break
+                    if preferred is not None:
                         break
-                if preferred is not None:
-                    break
-            year = preferred if preferred is not None else min(catalog_by_year)
+                year = preferred if preferred is not None else min(catalog_by_year)
             sources = list(catalog_by_year[year])
             passed = True
             disagreed = ""
@@ -601,6 +609,21 @@ def _year(meta, allow_reprints: bool = False, trust_identity: bool = False) -> F
         meta.year_disputed = True
         return FieldVerdict("year", str(year), ", ".join(sources), "NEEDS LOOK", "the year contradicts another book in this series")
     return FieldVerdict("year", str(year), ", ".join(sources), "PASS", f"agreed by {' and '.join(sources)}")
+
+
+def _original_year_over_reprint(catalog_by_year: dict[int, list[str]], file_years: list[int]) -> int | None:
+    """Prefer the first-publication year when later catalog years are a reprint consensus."""
+    if len(catalog_by_year) < 2:
+        return None
+    earliest = min(catalog_by_year)
+    later = [item for item in catalog_by_year if item >= earliest + 5]
+    if not later:
+        return None
+    if not any(len(catalog_by_year[item]) >= 2 for item in later):
+        return None
+    if any(item in catalog_by_year and item >= earliest + 5 for item in file_years):
+        return None
+    return earliest
 
 
 def _hardcover_filename_consensus(meta) -> int | None:

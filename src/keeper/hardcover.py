@@ -17,7 +17,7 @@ import httpx
 
 HOST = "api.hardcover.app"
 URL = "https://api.hardcover.app/v1/graphql"
-USER_AGENT = "Spruce/1.0.1 (private household library; book series lookup)"
+USER_AGENT = "Spruce/1.0.2 (private household library; book series lookup)"
 _TOKEN_NAME = "hardcover.token"
 
 

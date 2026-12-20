@@ -13,7 +13,7 @@ from keeper.config import Settings
 from keeper.duplicates import duplicate_note
 from keeper.errors import PathSafetyError
 from keeper.media_parse import ParsedName, parse_media_filename
-from keeper.names import clamp_relative, sanitize_relative, sanitize_segment
+from keeper.names import clamp_relative, episode_filename, sanitize_relative, sanitize_segment
 from keeper.paths import resolve_under
 from keeper.timeutil import utcnow
 from keeper.tmdb import TmdbAuthError, TmdbUnreachable
@@ -2941,7 +2941,7 @@ def _plan_subfolder_part(parsed, ext, tmdb, relative, title, year, note, confide
             leaf = f"{show_title} - {label}"
             if heading:
                 leaf = f"{leaf} - {heading}"
-            named = sanitize_segment(f"{leaf}{ext}")
+            named = episode_filename(show_title, label, heading, ext)
             dest = f"TV Shows/{show}/Season {season:02d}/{named}"
             return dest, f"{alt_note} Matched by episode title.", "high"
     return None
@@ -3027,7 +3027,7 @@ def _plan_tv(parsed: ParsedName, ext: str, tmdb, *, filename: str = "", relative
             leaf = f"{show_title} - {label}"
             if chosen_title:
                 leaf = f"{leaf} - {plex_safe_title(chosen_title)}"
-            named = sanitize_segment(f"{leaf}{ext}")
+            named = episode_filename(show_title, label, plex_safe_title(chosen_title) if chosen_title else "", ext)
             dest = f"TV Shows/{show}/Season 00/{named}"
             return dest, note, confidence
         filename_only = sanitize_segment(f"{show_title}{ext}")
@@ -3053,7 +3053,7 @@ def _plan_tv(parsed: ParsedName, ext: str, tmdb, *, filename: str = "", relative
             season = placed[0]
             episode = placed[1]
         else:
-            named = sanitize_segment(f"{show_title} - E{episode:03d}{ext}")
+            named = episode_filename(show_title, f"E{episode:03d}", "", ext)
             dest = f"TV Shows/{show}/Absolute/{named}"
             return dest, f"Absolute episode number {episode}. Confirm the season before you trust it. {note}", "review"
     fallback = _filename_episode_title(filename or relative, title, in_folder)
@@ -3087,7 +3087,9 @@ def _plan_tv(parsed: ParsedName, ext: str, tmdb, *, filename: str = "", relative
         leaf = f"{leaf} - {heading}"
     if parsed.part:
         leaf = f"{leaf} - Part {parsed.part}"
-    named = sanitize_segment(f"{leaf}{ext}")
+    named = episode_filename(show_title, label, heading, ext)
+    if parsed.part:
+        named = episode_filename(show_title, label, f"{heading} - Part {parsed.part}".strip(" -"), ext)
     dest = f"TV Shows/{show}/Season {season:02d}/{named}"
     if not isinstance(year, int) and _show_folder_needs_year(relative):
         note = f"{note} This show folder has no year, and the catalog did not confirm the title. Search TMDB or edit the name.".strip()
