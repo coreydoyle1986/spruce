@@ -56,8 +56,9 @@ def _clean_name_rank(name: str) -> tuple:
         penalty += 2
     if len(name) > 40:
         penalty += 1
+    numbered = 1 if re.search(r"\.\d+\.(?:srt|sub|idx|ass|ssa|vtt)$", low) else 0
     unmarked = 0 if subtitle_lang_code(name) else 1
-    return (penalty, unmarked, len(name), low)
+    return (numbered, penalty, unmarked, len(name), low)
 
 
 def _preferred_variant(name: str, preferred: str) -> bool:

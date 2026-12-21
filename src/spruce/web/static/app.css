@@ -81,6 +81,7 @@ progress.bar::-moz-progress-bar { background: var(--mint); }
 .alike-photo { flex: 1 1 16rem; min-width: 0; display: grid; gap: 0.2rem; }
 .quality-badge { display: inline-block; margin: 4px 0; padding: 2px 8px; border-radius: 999px; background: color-mix(in srgb, var(--mint) 22%, var(--card)); color: var(--ink); font-weight: 700; }
 .file-badge { display: inline-flex; align-items: center; justify-content: center; min-height: 72px; margin: 6px 0; padding: 10px; border: 1px solid var(--border); border-radius: 12px; background: var(--canvas); color: var(--muted); font-weight: 700; }
+.file-badge[hidden], .inline-video[hidden] { display: none; }
 .alike-row { display: flex; flex-wrap: wrap; gap: 12px; }
 .auth { max-width: 420px; margin: 8vh auto; padding: 24px; }
 .mobile-toggle { display: none; }

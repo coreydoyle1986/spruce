@@ -615,8 +615,17 @@ def apply_hardcover(meta: BookMeta, hit) -> None:
     meta.hc_title = usable_text(hit.title)
     meta.hc_author = usable_text(hit.author)
     series_name, embedded_index = catalog_series_pair(usable_text(hit.series))
+    from keeper.wikidata import non_book_series
+
+    if series_name and non_book_series(series_name):
+        series_name = ""
+        embedded_index = ""
+        meta.notes.append("A non-book series was ignored.")
+        hit_index = ""
+    else:
+        hit_index = hit.series_index or ""
     meta.hc_series = series_name
-    meta.hc_index = clean_series_index(embedded_index or hit.series_index or "")
+    meta.hc_index = clean_series_index(embedded_index or hit_index)
     meta.hc_series_entries = _stored_series_entries(getattr(hit, "series_entries", ()), meta.hc_series, meta.hc_index)
     meta.hc_year = hit.year if isinstance(hit.year, int) else None
     meta.hc_sure = bool(getattr(hit, "confident", False) and meta.hc_series and meta.hc_index)
@@ -684,9 +693,16 @@ def apply_open_library(meta: BookMeta, hit) -> None:
     from keeper.series_id import catalog_series_pair, parse_catalog_series_entries
 
     series_name, embedded_index = catalog_series_pair(usable_text(hit.series))
+    from keeper.wikidata import non_book_series
+
     series = series_name
+    if series and non_book_series(series):
+        series = ""
+        series_name = ""
+        embedded_index = ""
+        meta.notes.append("A non-book series was ignored.")
     meta.ol_series = series
-    meta.ol_index = clean_series_index(embedded_index or hit.series_index or "")
+    meta.ol_index = clean_series_index(embedded_index or ("" if not series else hit.series_index) or "")
     stored = getattr(hit, "series_entries", ()) or parse_catalog_series_entries(usable_text(hit.series))
     meta.ol_series_entries = _stored_series_entries(stored, meta.ol_series, meta.ol_index)
     if series:
@@ -739,6 +755,7 @@ def apply_wikidata(meta: BookMeta, hit) -> None:
         series_name = ""
         embedded_index = ""
         hit_index = ""
+        meta.notes.append("A non-book series was ignored.")
     else:
         hit_index = hit.series_index or ""
     meta.wd_title = usable_text(hit.title)
@@ -915,6 +932,14 @@ def _choose_year(meta: BookMeta) -> None:
                 and min(wiki_years) >= min(library_years) + 5
             ):
                 source, year = "openlibrary", min(library_years)
+        from keeper.fields import reconcile_publication_year
+
+        guarded = reconcile_publication_year(meta, year)
+        if isinstance(guarded, int) and guarded != year:
+            meta.year = guarded
+            meta.year_source = "file" if meta.file_year == guarded else "filename"
+            meta.year_disputed = False
+            return
         meta.year = year
         meta.year_source = source
         meta.year_disputed = False

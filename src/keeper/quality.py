@@ -11,6 +11,9 @@ _COPYISH = re.compile(
 _SUBTITLE = {".srt", ".sub", ".ass", ".ssa", ".vtt", ".idx"}
 _PHOTO_LOSSLESS = {".raw", ".dng", ".cr2", ".nef", ".arw", ".tif", ".tiff", ".png", ".heic", ".heif"}
 _PHOTO_LOSSY = {".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
+_STANDARD_VIDEO = {".mp4", ".mov", ".m4v", ".mkv", ".webm"}
+_LEGACY_VIDEO = {".heic.qt", ".qt"}
+_PHOTO_VIDEO = _STANDARD_VIDEO | _LEGACY_VIDEO | {".avi", ".wmv", ".mpg", ".mpeg", ".m2ts", ".3gp", ".3g2"}
 _VIDEO_HEIGHT = (
     (2160, 4),
     (1440, 3),
@@ -108,13 +111,19 @@ def rank_tuple(member, kind: str) -> tuple:
     size = int(_value(member, "size_bytes", 0) or 0)
     clean = -filename_penalty(path)
     if kind == "photo":
+        media = str(_value(member, "media_type", ""))
+        if media == "video" or suffix in _PHOTO_VIDEO:
+            container = 2 if suffix in _STANDARD_VIDEO else (0 if suffix in _LEGACY_VIDEO else 1)
+            return (container, _pixels(member), size, clean, path)
         fidelity = 2 if suffix in _PHOTO_LOSSLESS else (1 if suffix in _PHOTO_LOSSY else 0)
         return (_pixels(member), fidelity, size, clean, path)
     if suffix in _SUBTITLE:
         from keeper.orphan_subs import subtitle_lang_code
 
-        tagged = 1 if subtitle_lang_code(PurePosixPath(path).name) else 0
-        return (tagged, clean, -len(PurePosixPath(path).name), path)
+        name = PurePosixPath(path).name
+        numbered = 1 if re.search(r"\.\d+\.(?:srt|sub|idx|ass|ssa|vtt)$", name.casefold()) else 0
+        tagged = 1 if subtitle_lang_code(name) else 0
+        return (-numbered, tagged, clean, -len(name), path)
     if kind in {"movie", "tv"}:
         return (_video_rank(member), size, _codec_rank(path), clean, path)
     table = {"book": _BOOK_RANK, "audiobook": _AUDIOBOOK_RANK, "music": _MUSIC_RANK}.get(kind, {})
@@ -156,6 +165,8 @@ def quality_reason(winner, loser, kind: str = "") -> str:
     lose_suffix = _suffix(str(_value(loser, "relative_path", "")))
     if resolved == "photo" and win_suffix in _PHOTO_LOSSLESS and lose_suffix not in _PHOTO_LOSSLESS:
         return "Higher-fidelity format"
+    if resolved == "photo" and win_suffix in _STANDARD_VIDEO and lose_suffix in _LEGACY_VIDEO:
+        return "Preferred format"
     if resolved in {"book", "audiobook", "music"}:
         table = {"book": _BOOK_RANK, "audiobook": _AUDIOBOOK_RANK, "music": _MUSIC_RANK}[resolved]
         if table.get(win_suffix, 0) > table.get(lose_suffix, 0):

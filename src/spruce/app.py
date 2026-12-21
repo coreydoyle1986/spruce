@@ -333,26 +333,54 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             ids = ensure_instance(kconn, app.state.keeper)
             library_fix_summary(kconn, ids["library_id"], kind, 0, app.state.keeper)
             duplicate_paths = set()
+            applied_dupes = 0
+            from keeper.timeutil import utcnow
+
             for card in _duplicate_cards(kconn, kind, app.state.keeper):
                 duplicate_paths.add(card.get("incoming_path") or "")
                 duplicate_paths.add(card.get("existing_path") or "")
+                label = str(card.get("match_label") or "")
+                if "Exact" not in label or not card.get("ready"):
+                    continue
+                drop = str(card.get("file_id") or "")
+                keep = str(card.get("keep_id") or "")
+                if not drop or not keep or drop == keep:
+                    continue
+                try:
+                    _trash_photo_or_file(kconn, drop, keep, row["username"])
+                except KeeperError:
+                    continue
+                kconn.execute(
+                    "UPDATE proposals SET status = 'applied', applied_at = ? WHERE file_id = ? AND status IN ('pending', 'approved')",
+                    (utcnow(), drop),
+                )
+                applied_dupes += 1
+            if applied_dupes:
+                kconn.commit()
             ready_ids = set()
             for item in _cleanup_cards(kconn, kind, "ready"):
                 if not item.get("ready"):
                     continue
                 reason = str(item.get("reason") or "")
-                if reason.startswith("Quarantine:") or item.get("path") not in duplicate_paths:
+                path = item.get("path") or ""
+                if reason.startswith("Quarantine:") or path not in duplicate_paths or reason.startswith("Exact copy"):
                     ready_ids.add(item["id"])
             rows = []
             for proposal_id in ready_ids:
                 chosen = kconn.execute(
-                    "SELECT id, reason, confidence, status FROM proposals WHERE id = ? AND status IN ('pending', 'approved')",
+                    """
+                    SELECT p.id, p.reason, p.confidence, p.status
+                    FROM proposals p JOIN files f ON f.id = p.file_id
+                    WHERE p.id = ? AND p.status IN ('pending', 'approved') AND f.missing = 0
+                    """,
                     (proposal_id,),
                 ).fetchone()
                 if chosen is not None:
                     rows.append(chosen)
             targets = collect_fix_ids(rows)
             if not targets:
+                if applied_dupes:
+                    return RedirectResponse(cleanup_url(kind, look, notice="Sprucing up ready items."), status_code=303)
                 return RedirectResponse(cleanup_url(kind, look, notice="Nothing ready to fix."), status_code=303)
             batch_id = create_batch(kconn, row["username"], targets, label=f"Applying renames")
             start_batch(app.state.keeper, batch_id)
@@ -1105,8 +1133,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return JSONResponse({"error": "That video is not in the library."}, status_code=404)
         if not path.is_file():
             return JSONResponse({"error": "That video is not in the library."}, status_code=404)
-        suffix = path.suffix.casefold()
-        media_type = _VIDEO_TYPES.get(suffix, "application/octet-stream")
+        media_type = _video_media_type(path)
         return FileResponse(
             path,
             media_type=media_type,
@@ -1786,8 +1813,8 @@ _VIDEO_SUFFIXES = (
 _VIDEO_TYPES = {
     ".mp4": "video/mp4",
     ".m4v": "video/mp4",
-    ".mov": "video/quicktime",
-    ".qt": "video/quicktime",
+    ".mov": "video/mp4",
+    ".qt": "video/mp4",
     ".webm": "video/webm",
     ".mkv": "video/x-matroska",
     ".avi": "video/x-msvideo",
@@ -1802,9 +1829,22 @@ _VIDEO_TYPES = {
 
 def _video_preview(path: str) -> bool:
     name = str(path or "").casefold()
-    if name.endswith(".heic.qt"):
-        return False
-    return name.endswith(_VIDEO_SUFFIXES)
+    return name.endswith(_VIDEO_SUFFIXES) or name.endswith(".heic.qt")
+
+
+def _video_media_type(path) -> str:
+    """Chromium plays MP4 and QuickTime clips reliably when they are served as video/mp4."""
+    try:
+        with path.open("rb") as handle:
+            header = handle.read(12)
+    except OSError:
+        header = b""
+    if len(header) >= 12 and header[4:8] == b"ftyp":
+        return "video/mp4"
+    name = path.name.casefold()
+    if name.endswith((".mp4", ".m4v", ".mov", ".qt", ".heic.qt")):
+        return "video/mp4"
+    return _VIDEO_TYPES.get(path.suffix.casefold(), "application/octet-stream")
 
 
 def _image_preview(path: str, media: str) -> bool:

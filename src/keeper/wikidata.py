@@ -18,7 +18,7 @@ import httpx
 
 QUERY_URL = "https://query.wikidata.org/sparql"
 ACTION_URL = "https://www.wikidata.org/w/api.php"
-USER_AGENT = "Spruce/1.0.6 (private household library; +https://www.wikidata.org/wiki/Wikidata:Data_access)"
+USER_AGENT = "Spruce/1.0.7 (private household library; +https://www.wikidata.org/wiki/Wikidata:Data_access)"
 _QUERY_HOST = "query.wikidata.org"
 _ACTION_HOST = "www.wikidata.org"
 _SMALL = {"a", "an", "the", "of", "and", "or", "in", "on", "to", "for"}

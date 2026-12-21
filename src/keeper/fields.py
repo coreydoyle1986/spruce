@@ -171,8 +171,27 @@ def restore_kept_series(meta) -> None:
 
     kept = any("was kept from the file" in note for note in getattr(meta, "notes", []))
     folder = str(getattr(meta, "folder_series", "") or "")
+    folder_index = str(getattr(meta, "folder_index", "") or "")
     opf = str(getattr(meta, "opf_series", "") or getattr(meta, "file_series", "") or "")
     confirmed = bool(folder and opf and series_key(folder) and series_key(folder) == series_key(opf))
+    shelf = bool(folder and folder_index and series_key(folder) and not non_book_series(folder))
+    literary = [
+        name
+        for name in (
+            getattr(meta, "hc_series", ""),
+            getattr(meta, "ol_series", ""),
+            getattr(meta, "wd_series", ""),
+        )
+        if name and series_key(str(name)) and not non_book_series(str(name))
+    ]
+    conflict = any(series_key(str(name)) != series_key(folder) for name in literary)
+    if shelf and not conflict and (not meta.series or series_key(str(meta.series)) == series_key(folder)):
+        meta.series = meta.series or folder
+        if not meta.series_index:
+            meta.series_index = folder_index
+        meta.series_source = meta.series_source or "file"
+        meta.catalog_no_series = False
+        return
     if not kept and not confirmed:
         return
     name = str(getattr(meta, "series", "") or folder or opf or getattr(meta, "file_series", "") or "")
@@ -183,7 +202,7 @@ def restore_kept_series(meta) -> None:
         meta.series_source = meta.series_source or "file"
     if not meta.series_index:
         meta.series_index = (
-            getattr(meta, "folder_index", "")
+            folder_index
             or getattr(meta, "opf_index", "")
             or getattr(meta, "file_index", "")
             or getattr(meta, "name_index", "")
@@ -217,6 +236,14 @@ def apply_field_verdicts(meta) -> None:
         meta.series = canonical_series(meta.series) or meta.series
     _prefer_uncontradicted_index(meta)
     verdicts = judge_fields(meta)
+    confirm_series_index(meta)
+    if not meta.series_index:
+        verdicts = [
+            FieldVerdict(item.name, meta.series or item.value, item.sources, item.verdict, item.reason)
+            if item.name == "series" and meta.series and "#" in item.value
+            else item
+            for item in verdicts
+        ]
     by_name = {item.name: item for item in verdicts}
     year = by_name.get("year")
     confirmed = all(by_name[name].verdict == "PASS" for name in ("title", "author", "series") if name in by_name)
@@ -634,6 +661,11 @@ def _year(meta, allow_reprints: bool = False, trust_identity: bool = False) -> F
                 sources = ["the book"]
                 passed = True
     year = _chronological_year(meta, year, catalog_by_year, file_years)
+    guarded = reconcile_publication_year(meta, year, catalog_by_year)
+    if guarded != year:
+        year = guarded
+        passed = True
+        disagreed = ""
     sources = grouped.get(year, sources)
     meta.year = year
     meta.year_source = _year_source(sources) if sources else "file"
@@ -651,6 +683,75 @@ def _year(meta, allow_reprints: bool = False, trust_identity: bool = False) -> F
         meta.year_disputed = True
         return FieldVerdict("year", str(year), ", ".join(sources), "NEEDS LOOK", "the year contradicts another book in this series")
     return FieldVerdict("year", str(year), ", ".join(sources), "PASS", f"agreed by {' and '.join(sources)}")
+
+
+def reconcile_publication_year(meta, year: int | None, catalog_by_year: dict[int, list[str]] | None = None) -> int | None:
+    """Keep a valid file year when a catalog year is a later reprint or an uncorroborated earlier date."""
+    if not isinstance(year, int):
+        return year
+    anchors = []
+    for raw in (getattr(meta, "file_year", None), getattr(meta, "name_year", None)):
+        if isinstance(raw, int):
+            anchors.append(raw)
+    if len(set(anchors)) != 1:
+        return year
+    anchor = anchors[0]
+    if year == anchor:
+        return year
+    grouped = catalog_by_year or {}
+    if not grouped:
+        for label, raw in (
+            ("Hardcover", getattr(meta, "hc_year", None)),
+            ("Open Library", getattr(meta, "ol_year", None)),
+            ("Wikidata", getattr(meta, "wd_year", None)),
+        ):
+            if isinstance(raw, int):
+                grouped.setdefault(raw, [])
+                if label not in grouped[raw]:
+                    grouped[raw].append(label)
+    if year >= anchor + 5:
+        return anchor
+    if year < anchor:
+        gap = anchor - year
+        votes = sum(len(labels) for item, labels in grouped.items() if abs(item - year) <= 1)
+        # A one- or two-year catalog difference can still settle. A larger earlier
+        # year replaces the file only when two catalogs agree on that first publication.
+        if gap <= 2 or votes >= 2:
+            return year
+        return anchor
+    return year
+
+
+def confirm_series_index(meta) -> None:
+    """A catalog index stays only when the literary series and position are confirmed."""
+    from keeper.series_id import series_key
+    from keeper.wikidata import non_book_series
+
+    raw = (
+        getattr(meta, "file_series", "")
+        or getattr(meta, "opf_series", "")
+        or getattr(meta, "name_series", "")
+        or getattr(meta, "folder_series", "")
+        or ""
+    )
+    dropped = bool(raw and non_book_series(str(raw))) or any(
+        "non-book series" in str(note) for note in getattr(meta, "notes", [])
+    )
+    if not dropped or not getattr(meta, "series_index", ""):
+        return
+    chosen = norm_index(meta.series_index)
+    votes = 0
+    for name, index in (
+        (getattr(meta, "hc_series", ""), getattr(meta, "hc_index", "")),
+        (getattr(meta, "ol_series", ""), getattr(meta, "ol_index", "")),
+        (getattr(meta, "wd_series", ""), getattr(meta, "wd_index", "")),
+    ):
+        if not name or not index or non_book_series(str(name)):
+            continue
+        if meta.series and series_key(str(name)) == series_key(str(meta.series)) and norm_index(index) == chosen:
+            votes += 1
+    if votes < 2:
+        meta.series_index = ""
 
 
 def _original_year_over_reprint(catalog_by_year: dict[int, list[str]], file_years: list[int]) -> int | None:
@@ -984,7 +1085,7 @@ def _series(meta) -> FieldVerdict:
     from keeper.series_id import normalize_file_series, placeholder_series
 
     file_series = meta.name_series or meta.opf_series or meta.file_series or ""
-    file_index = norm_index(meta.name_index or meta.opf_index or meta.file_index)
+    file_index = norm_index(meta.name_index or meta.opf_index or meta.file_index or getattr(meta, "folder_index", ""))
     if placeholder_series(file_series):
         file_series = ""
     if file_series and not series_key(file_series):

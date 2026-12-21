@@ -145,7 +145,8 @@ def plan_moves(settings: Settings, conn: sqlite3.Connection, proposal_id: str) -
     _verify_source(src, file_row)
     moves = [(src, dest, file_row["relative_path"])]
     reserved: set[str] = set()
-    for extra in _sidecars(src):
+    preferred = _preferred_language(settings)
+    for extra in _sidecars(src, preferred):
         name = _unused_sidecar(dest.parent, _sidecar_name(src, extra, dest), reserved)
         reserved.add(name.casefold())
         extra_dest = dest.parent / name
@@ -263,7 +264,8 @@ def _resolve_same_episode(settings: Settings, conn, proposal_id: str, actor: str
         return False
     _verify_source(src, file_row)
     if incumbent.stat().st_size >= src.stat().st_size:
-        for extra in _sidecars(src):
+        preferred = _preferred_language(settings)
+        for extra in _sidecars(src, preferred):
             _trash_path(library, extra, conn, proposal_id, actor)
         _trash_path(library, src, conn, proposal_id, actor)
         conn.execute("UPDATE files SET missing = 1 WHERE id = ?", (prop["file_id"],))
@@ -274,7 +276,8 @@ def _resolve_same_episode(settings: Settings, conn, proposal_id: str, actor: str
         _clear_leftover(library, src.parent, conn, proposal_id, actor)
         _prune_empty(library.root, src.parent)
         return True
-    for extra in _sidecars(incumbent):
+    preferred = _preferred_language(settings)
+    for extra in _sidecars(incumbent, preferred):
         _trash_path(library, extra, conn, proposal_id, actor)
     _trash_path(library, incumbent, conn, proposal_id, actor)
     return False
@@ -418,7 +421,8 @@ def _apply_one(settings: Settings, conn: sqlite3.Connection, proposal_id: str, a
     library = library_for_path(settings, moves[0][2])
     if library is None:
         raise InvalidState("This folder is still read-only.")
-    foreign_subs = _foreign_subtitles(moves[0][0])
+    preferred = _preferred_language(settings)
+    foreign_subs = _foreign_subtitles(moves[0][0], preferred) + _duplicate_subtitles(moves[0][0], preferred)
     old_parents = []
     for source, target, shown in moves:
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -611,17 +615,24 @@ def _name_stems(src: Path) -> list[str]:
 _SUBTITLE_DIRS = {"subs", "subtitles", "subtitle"}
 
 
-def _subtitle_language(path: Path) -> str:
-    from keeper.orphan_subs import subtitle_language
+def _preferred_language(settings: Settings) -> str:
+    from keeper.preferences import subtitle_language
 
-    return subtitle_language(path.name)
+    return subtitle_language(settings) or "en"
 
 
-def _foreign_subtitle(path: Path) -> bool:
-    """True when the filename clearly names a language other than English."""
-    if path.suffix.lower() not in _SUBTITLE:
+def _subtitle_code(path: Path) -> str:
+    from keeper.orphan_subs import subtitle_lang_code
+
+    return subtitle_lang_code(path.name)
+
+
+def _foreign_subtitle(path: Path, preferred: str = "en") -> bool:
+    """True when the filename names a language other than the preferred one."""
+    if path.suffix.lower() not in _SUBTITLE or preferred == "all":
         return False
-    return _subtitle_language(path) == "other"
+    code = _subtitle_code(path)
+    return bool(code) and code != preferred
 
 
 def _subtitle_files(src: Path) -> list[Path]:
@@ -661,8 +672,7 @@ def _single_video_folder(src: Path) -> bool:
     return len(videos) == 1
 
 
-def _matched_subtitles(src: Path) -> list[Path]:
-    """Stem matches, plus the only subtitle beside the video."""
+def _matched_candidates(src: Path) -> list[Path]:
     stems = _name_stems(src)
     subtitles = _subtitle_files(src)
     matched = [
@@ -674,36 +684,65 @@ def _matched_subtitles(src: Path) -> list[Path]:
         matched = list(subtitles)
     if _single_video_folder(src):
         matched = list(subtitles)
-    # A same-stem .idx/.sub pair follows the language named on either file.
-    foreign_stems = {item.stem.casefold() for item in matched if _foreign_subtitle(item)}
+    return matched
+
+
+def _subtitle_keep_key(path: Path) -> tuple:
+    name = path.name.casefold()
+    numbered = 1 if re.search(r"\.\d+\.(?:srt|sub|idx|ass|ssa|vtt)$", name) else 0
+    unmarked = 0 if _subtitle_code(path) else 1
+    return (numbered, unmarked, len(name), name)
+
+
+def _dedupe_subtitles(paths: list[Path]) -> tuple[list[Path], list[Path]]:
+    groups: dict[str, list[Path]] = {}
+    for path in paths:
+        try:
+            digest = sha256_file(path)
+        except OSError:
+            digest = path.name
+        groups.setdefault(digest, []).append(path)
+    keep = []
+    extras = []
+    for group in groups.values():
+        ordered = sorted(group, key=_subtitle_keep_key)
+        keep.append(ordered[0])
+        extras.extend(ordered[1:])
+    return keep, extras
+
+
+def _preferred_subtitles(src: Path, preferred: str = "en") -> list[Path]:
+    matched = _matched_candidates(src)
+    foreign_stems = {item.stem.casefold() for item in matched if _foreign_subtitle(item, preferred)}
     kept = []
     for item in matched:
-        if _foreign_subtitle(item) or item.stem.casefold() in foreign_stems:
+        if _foreign_subtitle(item, preferred) or item.stem.casefold() in foreign_stems:
             continue
         kept.append(item)
     return kept
 
 
-def _foreign_subtitles(src: Path) -> list[Path]:
-    stems = _name_stems(src)
-    subtitles = _subtitle_files(src)
-    matched = [
-        item
-        for item in subtitles
-        if any(item.stem == stem or item.name.startswith(stem + ".") for stem in stems)
-    ]
-    if not matched and len(subtitles) == 1:
-        matched = list(subtitles)
-    if _single_video_folder(src):
-        matched = list(subtitles)
-    foreign_stems = {item.stem.casefold() for item in matched if _foreign_subtitle(item)}
+def _matched_subtitles(src: Path, preferred: str = "en") -> list[Path]:
+    """Stem matches, plus the only subtitle beside the video."""
+    keep, _extras = _dedupe_subtitles(_preferred_subtitles(src, preferred))
+    return keep
+
+
+def _duplicate_subtitles(src: Path, preferred: str = "en") -> list[Path]:
+    _keep, extras = _dedupe_subtitles(_preferred_subtitles(src, preferred))
+    return sorted(extras, key=lambda item: item.name)
+
+
+def _foreign_subtitles(src: Path, preferred: str = "en") -> list[Path]:
+    matched = _matched_candidates(src)
+    foreign_stems = {item.stem.casefold() for item in matched if _foreign_subtitle(item, preferred)}
     return sorted(
-        [item for item in matched if _foreign_subtitle(item) or item.stem.casefold() in foreign_stems],
+        [item for item in matched if _foreign_subtitle(item, preferred) or item.stem.casefold() in foreign_stems],
         key=lambda item: item.name,
     )
 
 
-def _sidecars(src: Path) -> list[Path]:
+def _sidecars(src: Path, preferred: str = "en") -> list[Path]:
     """Stem matches, plus the only subtitle in the folder (a YIFY .srt often has another name)."""
     if not src.parent.is_dir():
         return []
@@ -716,7 +755,7 @@ def _sidecars(src: Path) -> list[Path]:
             continue
         if any(child.stem == stem or child.name.startswith(stem + ".") for stem in stems):
             matched.append(child)
-    matched.extend(_matched_subtitles(src))
+    matched.extend(_matched_subtitles(src, preferred))
     return sorted(matched, key=lambda item: item.name)
 
 
@@ -1037,7 +1076,8 @@ def trash_leftover_copy(
         _move_to_trash(library, parent, conn, proposal_id, actor, allow_video=True)
     else:
         if video:
-            for extra in _sidecars(src):
+            preferred = _preferred_language(settings)
+            for extra in _sidecars(src, preferred):
                 if extra.stem == src.stem or extra.name.startswith(src.stem + "."):
                     _move_to_trash(library, extra, conn, proposal_id, actor)
         _move_to_trash(library, src, conn, proposal_id, actor, allow_video=video)

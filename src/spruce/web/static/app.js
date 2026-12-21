@@ -6,6 +6,20 @@
       if (nav) nav.classList.toggle("open");
     });
   }
+  document.addEventListener("play", function (event) {
+    var playing = event.target;
+    if (!(playing instanceof HTMLVideoElement)) return;
+    document.querySelectorAll("video").forEach(function (video) {
+      if (video !== playing && !video.paused) video.pause();
+    });
+  }, true);
+  document.addEventListener("error", function (event) {
+    var video = event.target;
+    if (!(video instanceof HTMLVideoElement) || !video.classList.contains("inline-video")) return;
+    video.hidden = true;
+    var badge = video.nextElementSibling;
+    if (badge) badge.hidden = false;
+  }, true);
   var busy = false;
   document.addEventListener("submit", function (event) {
     var form = event.target;
