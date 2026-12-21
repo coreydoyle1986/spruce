@@ -955,8 +955,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not library.writable:
             raise KeeperError("This folder is still read-only.")
         path = resolve_under(library.root, inside_relative(library, row["relative_path"]))
+        from keeper.capture_dates import apply_duplicate_stamp, plan_duplicate_stamp
+
+        stamp = plan_duplicate_stamp(app.state.keeper, kconn, file_id, keep_id)
         _move_to_trash(library, path, kconn, file_id, actor, allow_video=True)
         kconn.execute("UPDATE files SET missing = 1 WHERE id = ?", (file_id,))
+        apply_duplicate_stamp(app.state.keeper, kconn, stamp)
 
     @app.post("/cleanup/confirm")
     async def cleanup_confirm(request: Request):
@@ -1079,6 +1083,35 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
         finally:
             conn.close()
+
+    @app.get("/media/video/{file_id}")
+    def media_video(request: Request, file_id: str):
+        conn = store()
+        try:
+            user = current_user(request, conn)
+        finally:
+            conn.close()
+        if user is None:
+            return JSONResponse({"error": "Sign in first."}, status_code=401)
+        found = _library_file(file_id)
+        if found is None or not _video_preview(found["relative_path"]):
+            return JSONResponse({"error": "That video is not in the library."}, status_code=404)
+        from keeper.errors import PathSafetyError
+        from keeper.media_path import resolve_media_path
+
+        try:
+            path = resolve_media_path(app.state.keeper, found["relative_path"])
+        except (PathSafetyError, OSError, ValueError):
+            return JSONResponse({"error": "That video is not in the library."}, status_code=404)
+        if not path.is_file():
+            return JSONResponse({"error": "That video is not in the library."}, status_code=404)
+        suffix = path.suffix.casefold()
+        media_type = _VIDEO_TYPES.get(suffix, "application/octet-stream")
+        return FileResponse(
+            path,
+            media_type=media_type,
+            headers={"Cache-Control": "private, max-age=3600", "Accept-Ranges": "bytes"},
+        )
 
     @app.get("/library/series-info", response_class=HTMLResponse)
     def library_series_info(request: Request):
@@ -1626,8 +1659,9 @@ def _rank_duplicate_sides(kconn, row, sides, kind: str) -> dict:
         "relative_path": row["relative_path"],
         "size_bytes": row["size_bytes"],
         "media_type": row["media_type"],
-        "width": 0,
+            "width": 0,
         "height": 0,
+        "mtime": row["mtime"] if "mtime" in row.keys() else "",
     }
     existing_id = (sides or {}).get("existing_id") or ""
     existing = {
@@ -1637,27 +1671,28 @@ def _rank_duplicate_sides(kconn, row, sides, kind: str) -> dict:
         "media_type": row["media_type"],
         "width": 0,
         "height": 0,
+        "mtime": "",
     }
     if kconn is not None:
         found = kconn.execute(
-            "SELECT id, relative_path, size_bytes, media_type, width, height FROM files WHERE id = ?",
+            "SELECT id, relative_path, size_bytes, media_type, width, height, mtime FROM files WHERE id = ?",
             (row["file_id"],),
         ).fetchone()
         if found is not None:
-            incoming.update({key: found[key] for key in ("relative_path", "size_bytes", "media_type", "width", "height")})
+            incoming.update({key: found[key] for key in ("relative_path", "size_bytes", "media_type", "width", "height", "mtime")})
         if existing_id:
             other = kconn.execute(
-                "SELECT id, relative_path, size_bytes, media_type, width, height FROM files WHERE id = ?",
+                "SELECT id, relative_path, size_bytes, media_type, width, height, mtime FROM files WHERE id = ?",
                 (existing_id,),
             ).fetchone()
             if other is not None:
-                existing.update({key: other[key] for key in ("relative_path", "size_bytes", "media_type", "width", "height")})
+                existing.update({key: other[key] for key in ("relative_path", "size_bytes", "media_type", "width", "height", "mtime")})
                 existing["file_id"] = other["id"]
-    winner_id = choose_best([incoming, existing], kind)
+    exact = str(row["reason"] or "").startswith("Exact copy of ")
+    winner_id = choose_best([incoming, existing], kind, exact=exact)
     keep_incoming = winner_id == incoming["file_id"]
     winner = incoming if keep_incoming else existing
     loser = existing if keep_incoming else incoming
-    exact = str(row["reason"] or "").startswith("Exact copy of ")
     reason = quality_reason(winner, loser, kind)
     return {
         "keep_incoming": keep_incoming,
@@ -1745,6 +1780,33 @@ def _duplicate_kind(media: str, path: str) -> str:
     return "movie"
 
 
+_VIDEO_SUFFIXES = (
+    ".mov", ".qt", ".mp4", ".3gp", ".3g2", ".m4v", ".avi", ".mkv", ".webm", ".wmv", ".mpg", ".mpeg", ".m2ts",
+)
+_VIDEO_TYPES = {
+    ".mp4": "video/mp4",
+    ".m4v": "video/mp4",
+    ".mov": "video/quicktime",
+    ".qt": "video/quicktime",
+    ".webm": "video/webm",
+    ".mkv": "video/x-matroska",
+    ".avi": "video/x-msvideo",
+    ".wmv": "video/x-ms-wmv",
+    ".mpg": "video/mpeg",
+    ".mpeg": "video/mpeg",
+    ".3gp": "video/3gpp",
+    ".3g2": "video/3gpp2",
+    ".m2ts": "video/mp2t",
+}
+
+
+def _video_preview(path: str) -> bool:
+    name = str(path or "").casefold()
+    if name.endswith(".heic.qt"):
+        return False
+    return name.endswith(_VIDEO_SUFFIXES)
+
+
 def _image_preview(path: str, media: str) -> bool:
     name = str(path or "").casefold()
     if name.endswith(".heic.qt"):
@@ -1754,7 +1816,7 @@ def _image_preview(path: str, media: str) -> bool:
 
 def _file_badge(path: str, media: str) -> str:
     name = str(path or "").casefold()
-    if name.endswith((".mov", ".mp4", ".3gp", ".3g2", ".m4v", ".avi", ".mkv", ".webm", ".wmv", ".heic.qt", ".mpg", ".mpeg")):
+    if name.endswith((".mov", ".qt", ".mp4", ".3gp", ".3g2", ".m4v", ".avi", ".mkv", ".webm", ".wmv", ".heic.qt", ".mpg", ".mpeg")):
         return "Video"
     if media == "photo":
         return ""
@@ -1787,7 +1849,7 @@ def _duplicate_cards(kconn, kind: str, settings=None) -> list[dict]:
         grouped_ids.update(member["file_id"] for member in members)
         group_kind = members[0]["kind"]
         mapped_keep = _duplicate_kind(members[0]["media_type"], members[0]["relative_path"] or "")
-        keep_id = choose_best(members, mapped_keep)
+        keep_id = choose_best(members, mapped_keep, exact=members[0]["kind"] == "exact")
         keep = next(member for member in members if member["file_id"] == keep_id)
         for extra in members:
             if extra["file_id"] == keep_id:
@@ -1822,8 +1884,10 @@ def _duplicate_cards(kconn, kind: str, settings=None) -> list[dict]:
                     "existing_badge": badge_for(keep, keep_id, exact=exact),
                     "match_label": "Ready to spruce · Exact (bytes)" if exact else "Ready to spruce · same picture",
                     "preview": _image_preview(extra["relative_path"], extra["media_type"]),
-                    "file_badge": "" if _image_preview(extra["relative_path"], extra["media_type"]) else _file_badge(extra["relative_path"], extra["media_type"]),
-                    "keep_badge": "" if _image_preview(keep["relative_path"], keep["media_type"]) else _file_badge(keep["relative_path"], keep["media_type"]),
+                    "incoming_video": _video_preview(extra["relative_path"]),
+                    "existing_video": _video_preview(keep["relative_path"]),
+                    "file_badge": "" if _image_preview(extra["relative_path"], extra["media_type"]) or _video_preview(extra["relative_path"]) else _file_badge(extra["relative_path"], extra["media_type"]),
+                    "keep_badge": "" if _image_preview(keep["relative_path"], keep["media_type"]) or _video_preview(keep["relative_path"]) else _file_badge(keep["relative_path"], keep["media_type"]),
                     "ready": True,
                 }
             )
@@ -1872,8 +1936,10 @@ def _duplicate_cards(kconn, kind: str, settings=None) -> list[dict]:
                 "keep_incoming": ranked["keep_incoming"],
                 "match_label": "Exact (bytes)" if str(row["reason"] or "").startswith("Exact copy of ") else "Duplicate",
                 "preview": _image_preview(row["relative_path"], media),
-                "file_badge": "" if _image_preview(row["relative_path"], media) else _file_badge(row["relative_path"], media),
-                "keep_badge": "" if _image_preview((sides or {}).get("existing_path") or "", media) else _file_badge((sides or {}).get("existing_path") or "", media),
+                "incoming_video": _video_preview(row["relative_path"]),
+                "existing_video": _video_preview((sides or {}).get("existing_path") or ""),
+                "file_badge": "" if _image_preview(row["relative_path"], media) or _video_preview(row["relative_path"]) else _file_badge(row["relative_path"], media),
+                "keep_badge": "" if _image_preview((sides or {}).get("existing_path") or "", media) or _video_preview((sides or {}).get("existing_path") or "") else _file_badge((sides or {}).get("existing_path") or "", media),
                 "ready": str(row["reason"] or "").startswith("Exact copy of "),
             }
         )
@@ -1905,6 +1971,7 @@ def _lookalike_groups(kconn, settings) -> list[dict]:
             copy["badge"] = badge_for(member, winner["file_id"], exact=False)
             copy["keep"] = member["file_id"] == winner["file_id"]
             copy["reason"] = ""
+            copy["video"] = _video_preview(member.get("relative_path") or "")
             enriched.append(copy)
         losers = [member for member in members if member["file_id"] != winner["file_id"]]
         if losers:

@@ -213,6 +213,9 @@ def apply_quarantine(settings, conn, proposal_id: str, actor: str) -> None:
     src = resolve_under(library.root, inside_relative(library, extra["relative_path"]))
     if not src.is_file():
         raise SourceChanged("That file is no longer in the library.")
+    from keeper.capture_dates import apply_duplicate_stamp, plan_duplicate_stamp
+
+    stamp = plan_duplicate_stamp(settings, conn, extra["id"])
     root = library.root.resolve()
     relative = src.resolve().relative_to(root).as_posix()
     dest = root / TRASH_NAME / time.strftime("%Y%m%d") / relative
@@ -233,3 +236,4 @@ def apply_quarantine(settings, conn, proposal_id: str, actor: str) -> None:
         "UPDATE proposals SET status = 'applied', applied_at = ? WHERE id = ?",
         (utcnow(), proposal_id),
     )
+    apply_duplicate_stamp(settings, conn, stamp)

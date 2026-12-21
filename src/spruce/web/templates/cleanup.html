@@ -78,14 +78,14 @@
     <p>
       <strong>Incoming file</strong><br>
       {% if item.incoming_badge %}<span class="quality-badge">{{ item.incoming_badge }}</span><br>{% endif %}
-      {% if item.preview and item.file_id %}<a href="/library/files/{{ item.file_id }}/preview"><img src="/library/files/{{ item.file_id }}/thumbnail" alt="Preview of {{ item.incoming_path }}"></a><br>{% elif item.file_badge %}<span class="file-badge">{{ item.file_badge }}</span><br>{% endif %}
+      {% if item.incoming_video and item.file_id %}<video class="inline-video" controls preload="metadata" playsinline src="/media/video/{{ item.file_id }}"></video><br>{% elif item.preview and item.file_id %}<a href="/library/files/{{ item.file_id }}/preview"><img src="/library/files/{{ item.file_id }}/thumbnail" alt="Preview of {{ item.incoming_path }}"></a><br>{% elif item.file_badge %}<span class="file-badge">{{ item.file_badge }}</span><br>{% endif %}
       <span class="path">{{ item.incoming_path }}</span><br>{{ item.incoming_size }} · {{ item.incoming_when }}{% if item.incoming_dims %} · {{ item.incoming_dims }}{% endif %}
       {% if item.incoming_reason %}<br><span class="muted">{{ item.incoming_reason }}</span>{% endif %}
     </p>
     <p>
       <strong>Existing file</strong><br>
       {% if item.existing_badge %}<span class="quality-badge">{{ item.existing_badge }}</span><br>{% endif %}
-      {% if item.preview and item.keep_id %}<a href="/library/files/{{ item.keep_id }}/preview"><img src="/library/files/{{ item.keep_id }}/thumbnail" alt="Preview of {{ item.existing_path }}"></a><br>{% elif item.keep_badge %}<span class="file-badge">{{ item.keep_badge }}</span><br>{% endif %}
+      {% if item.existing_video and item.keep_id %}<video class="inline-video" controls preload="metadata" playsinline src="/media/video/{{ item.keep_id }}"></video><br>{% elif item.preview and item.keep_id %}<a href="/library/files/{{ item.keep_id }}/preview"><img src="/library/files/{{ item.keep_id }}/thumbnail" alt="Preview of {{ item.existing_path }}"></a><br>{% elif item.keep_badge %}<span class="file-badge">{{ item.keep_badge }}</span><br>{% endif %}
       <span class="path">{{ item.existing_path }}</span><br>{{ item.existing_size }} · {{ item.existing_when }}{% if item.existing_dims %} · {{ item.existing_dims }}{% endif %}
       {% if item.existing_reason %}<br><span class="muted">{{ item.existing_reason }}</span>{% endif %}
     </p>
@@ -142,9 +142,13 @@
         {% for member in item.members %}
         <div class="alike-photo">
           {% if member.badge %}<span class="quality-badge">{{ member.badge }}</span>{% endif %}
+          {% if member.video %}
+          <video class="inline-video" controls preload="metadata" playsinline src="/media/video/{{ member.file_id }}"></video>
+          {% else %}
           <a href="/library/files/{{ member.file_id }}/preview" data-open-compare data-src="/library/files/{{ member.file_id }}/compare">
             <img src="/library/files/{{ member.file_id }}/thumbnail" alt="Preview of {{ member.relative_path }}">
           </a>
+          {% endif %}
           <p class="path">{{ member.relative_path }}</p>
           <p class="muted">{{ member.size_label }} · {{ member.when_label }}{% if member.dimension_label %} · {{ member.dimension_label }}{% endif %}</p>
           {% if member.reason %}<p class="muted">{{ member.reason }}</p>{% endif %}

@@ -13,7 +13,7 @@ from keeper.timeutil import utcnow
 
 PHOTO_EXT = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".tif", ".tiff", ".bmp", ".heic", ".heif"}
 EPUB_EXT = {".epub"}
-VIDEO_EXT = {".mkv", ".mp4", ".avi", ".mov", ".m4v", ".wmv", ".webm", ".mpeg", ".mpg", ".m2ts", ".3gp", ".3g2"}
+VIDEO_EXT = {".mkv", ".mp4", ".avi", ".mov", ".qt", ".m4v", ".wmv", ".webm", ".mpeg", ".mpg", ".m2ts", ".3gp", ".3g2"}
 DOC_EXT = {".pdf", ".txt", ".md", ".doc", ".docx", ".rtf", ".odt", ".xls", ".xlsx", ".csv", ".ppt", ".pptx"}
 SUB_EXT = {".srt", ".ass", ".ssa", ".vtt", ".sub", ".idx"}
 

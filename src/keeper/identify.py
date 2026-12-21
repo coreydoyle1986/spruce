@@ -188,11 +188,18 @@ def apply_winner(meta, *, title: str, author: str, series: str, index: str, year
         meta.matched = True
         meta.notes.append(f"Series {series_name} {meta.series_index} is confirmed by {source}.".strip())
     else:
-        meta.catalog_no_series = True
         meta.grammar_only = False
         meta.matched = True
-        if not any("catalog record has no series" in note for note in meta.notes):
-            meta.notes.append("A catalog record has no series, and this author has no other series in the library.")
+        kept = bool(meta.series) and (
+            any("was kept from the file" in note for note in meta.notes)
+            or bool(getattr(meta, "folder_series", "") and getattr(meta, "opf_series", ""))
+        )
+        if kept:
+            meta.catalog_no_series = False
+        else:
+            meta.catalog_no_series = True
+            if not any("catalog record has no series" in note for note in meta.notes):
+                meta.notes.append("A catalog record has no series, and this author has no other series in the library.")
     if isinstance(year, int) and meta.year is None:
         meta.year = year
         meta.year_source = source

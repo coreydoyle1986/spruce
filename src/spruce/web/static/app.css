@@ -75,7 +75,9 @@ progress.bar::-moz-progress-bar { background: var(--mint); }
 .version-badge { margin-top: 16px; }
 .dupe-row { display: flex; flex-direction: column; flex-wrap: wrap; overflow-x: hidden; }
 .dupe-row .dup-compare { width: 100%; }
-.dupe-row img, .alike-photo img { width: 100%; height: auto; max-height: 60vh; object-fit: contain; display: block; }
+.dupe-row img, .inline-video { width: 100%; height: auto; max-height: 60vh; object-fit: contain; display: block; }
+.alike-photo img { width: 100%; height: auto; max-height: 60vh; object-fit: contain; display: block; }
+.inline-video { background: #111; border-radius: 12px; }
 .alike-photo { flex: 1 1 16rem; min-width: 0; display: grid; gap: 0.2rem; }
 .quality-badge { display: inline-block; margin: 4px 0; padding: 2px 8px; border-radius: 999px; background: color-mix(in srgb, var(--mint) 22%, var(--card)); color: var(--ink); font-weight: 700; }
 .file-badge { display: inline-flex; align-items: center; justify-content: center; min-height: 72px; margin: 6px 0; padding: 10px; border: 1px solid var(--border); border-radius: 12px; background: var(--canvas); color: var(--muted); font-weight: 700; }

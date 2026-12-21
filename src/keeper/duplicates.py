@@ -254,7 +254,7 @@ def certain_extras(conn, library_id: str, prefixes: list[str] | None = None) -> 
         if not certain or len(members) < 2:
             continue
         kind = library_kind(members[0]["relative_path"], members[0]["media_type"])
-        winner_id = choose_best(members, kind)
+        winner_id = choose_best(members, kind, exact=group["kind"] == "exact")
         winner = next(member for member in members if member["file_id"] == winner_id)
         for member in members:
             if member["file_id"] == winner_id:

@@ -1251,13 +1251,35 @@ def _assign_plans(
     from keeper.series_id import corroborate_library
 
     corroborate_library(live)
-    from keeper.fields import apply_field_verdicts
+    from keeper.fields import apply_field_verdicts, restore_kept_series
+    from keeper.series_id import series_key
+
+    previous_years: dict[tuple[str, str], int] = {}
+
+    def _series_order(meta) -> tuple:
+        try:
+            number = float(str(meta.series_index))
+        except (TypeError, ValueError):
+            number = 0.0
+        return (str(meta.author or ""), series_key(meta.series), number)
+
+    ordered = sorted(
+        (meta for meta in live if meta.series and meta.series_index),
+        key=_series_order,
+    )
+    for meta in ordered:
+        key = (str(meta.author or "").casefold(), series_key(meta.series))
+        if key in previous_years:
+            meta.previous_series_year = previous_years[key]
+        if isinstance(meta.year, int):
+            previous_years[key] = meta.year if key not in previous_years else max(previous_years[key], meta.year)
 
     for row, _reason, _confidence, book_meta in pending_books:
         if book_meta is None:
             continue
         if "mtime" in row.keys():
             book_meta.file_mtime = row["mtime"]
+        restore_kept_series(book_meta)
         apply_field_verdicts(book_meta)
     from keeper.series_id import flag_series_collisions
 
@@ -1271,6 +1293,8 @@ def _assign_plans(
     for row, reason, confidence, book_meta in pending_books:
         from keeper.epub import book_record, book_relative_path
 
+        if book_meta is not None:
+            restore_kept_series(book_meta)
         dest = book_relative_path(book_meta) if book_meta is not None else ""
         if book_meta is not None and not book_meta.series:
             dest = _standalone_book_name(book_meta, row, plans, reserved, bare_books)

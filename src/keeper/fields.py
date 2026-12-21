@@ -162,10 +162,41 @@ def _accept_unindexed_file(meta) -> None:
     meta.replace_cover = False
 
 
+def restore_kept_series(meta) -> None:
+    """A series kept from the file or folder stays, even when a catalog names no series."""
+    if getattr(meta, "omnibus", False):
+        return
+    from keeper.series_id import series_key
+    from keeper.wikidata import non_book_series
+
+    kept = any("was kept from the file" in note for note in getattr(meta, "notes", []))
+    folder = str(getattr(meta, "folder_series", "") or "")
+    opf = str(getattr(meta, "opf_series", "") or getattr(meta, "file_series", "") or "")
+    confirmed = bool(folder and opf and series_key(folder) and series_key(folder) == series_key(opf))
+    if not kept and not confirmed:
+        return
+    name = str(getattr(meta, "series", "") or folder or opf or getattr(meta, "file_series", "") or "")
+    if not name or non_book_series(name):
+        return
+    if not meta.series:
+        meta.series = name
+        meta.series_source = meta.series_source or "file"
+    if not meta.series_index:
+        meta.series_index = (
+            getattr(meta, "folder_index", "")
+            or getattr(meta, "opf_index", "")
+            or getattr(meta, "file_index", "")
+            or getattr(meta, "name_index", "")
+            or ""
+        )
+    meta.catalog_no_series = False
+
+
 def apply_field_verdicts(meta) -> None:
     """Write the cleaned fields, then mark the card from the five verdicts."""
     from keeper.series_id import canonical_series, normalize_author, _without_trailing_title
 
+    restore_kept_series(meta)
     if meta.series and (meta.title or meta.file_title):
         trimmed = _without_trailing_title(meta.series, meta.title or meta.file_title)
         if trimmed:
@@ -498,7 +529,7 @@ def _year(meta, allow_reprints: bool = False, trust_identity: bool = False) -> F
             passed = True
         elif len(agreed) == 1:
             year = agreed[0]
-            earlier = _earlier_catalog_year(catalog_by_year, year)
+            earlier = _earlier_catalog_year(catalog_by_year, year, meta)
             if earlier is not None:
                 year = earlier
             passed = True
@@ -511,7 +542,7 @@ def _year(meta, allow_reprints: bool = False, trust_identity: bool = False) -> F
             for item in originals:
                 sources.extend(catalog_by_year[item])
         else:
-            settled = _consensus_year(catalog_by_year, file_years)
+            settled = _consensus_year(catalog_by_year, file_years, meta)
             if settled is not None:
                 year = settled
                 passed = True
@@ -545,7 +576,7 @@ def _year(meta, allow_reprints: bool = False, trust_identity: bool = False) -> F
         agreed = [item for item in file_years if item in catalog_by_year]
         if len(agreed) == 1:
             year = agreed[0]
-            earlier = _earlier_catalog_year(catalog_by_year, year)
+            earlier = _earlier_catalog_year(catalog_by_year, year, meta)
             if earlier is not None:
                 year = earlier
             sources = grouped.get(year, [])
@@ -576,7 +607,7 @@ def _year(meta, allow_reprints: bool = False, trust_identity: bool = False) -> F
             original = _original_year_over_reprint(catalog_by_year, file_years)
             if original is None:
                 preferred_wiki = next((item for item, labels in catalog_by_year.items() if "Wikidata" in labels), None)
-                original = _earlier_catalog_year(catalog_by_year, preferred_wiki)
+                original = _earlier_catalog_year(catalog_by_year, preferred_wiki, meta)
             if original is not None:
                 year = original
             else:
@@ -602,6 +633,8 @@ def _year(meta, allow_reprints: bool = False, trust_identity: bool = False) -> F
                 year = file_only
                 sources = ["the book"]
                 passed = True
+    year = _chronological_year(meta, year, catalog_by_year, file_years)
+    sources = grouped.get(year, sources)
     meta.year = year
     meta.year_source = _year_source(sources) if sources else "file"
     meta.year_disputed = not passed
@@ -632,6 +665,9 @@ def _original_year_over_reprint(catalog_by_year: dict[int, list[str]], file_year
         return None
     if any(item in catalog_by_year and item >= earliest + 5 for item in file_years):
         return None
+    # A single Open Library year does not beat a later year two catalogs share.
+    if len(catalog_by_year[earliest]) < 2 and earliest not in file_years:
+        return None
     return earliest
 
 
@@ -652,34 +688,55 @@ def _hardcover_filename_consensus(meta) -> int | None:
     return None
 
 
-def _earlier_catalog_year(catalog_by_year: dict[int, list[str]], chosen: int | None = None) -> int | None:
-    """Earliest Hardcover or Open Library year when the chosen year is a later Wikidata date."""
+def _study_guide_rejected(meta) -> bool:
+    if meta is None:
+        return False
+    if isinstance(getattr(meta, "hc_year", None), int):
+        return False
+    notes = " ".join(getattr(meta, "notes", []) or []).casefold()
+    if "study guide" in notes or "summary" in notes:
+        return True
+    title = str(getattr(meta, "hc_title", "") or "")
+    source = str(getattr(meta, "file_title", "") or getattr(meta, "title", "") or "")
+    if not title:
+        return False
+    from keeper.epub import derivative_catalog_title
+
+    return derivative_catalog_title(title, source)
+
+
+def _earlier_catalog_year(catalog_by_year: dict[int, list[str]], chosen: int | None = None, meta=None) -> int | None:
+    """An earlier year replaces a later Wikidata date only when that earlier year is corroborated."""
     hardcover = [item for item, labels in catalog_by_year.items() if "Hardcover" in labels]
     library = [item for item, labels in catalog_by_year.items() if "Open Library" in labels]
     wikidata = [item for item, labels in catalog_by_year.items() if "Wikidata" in labels]
-    supported = list(hardcover)
-    if library and (not hardcover or min(library) == min(hardcover)):
-        supported.append(min(library))
-    if not supported or not wikidata:
+    if not wikidata:
         return None
-    earliest = min(supported)
     later = min(wikidata)
-    if later <= earliest:
+    if chosen is not None and chosen != later:
         return None
     if hardcover and min(hardcover) == later:
         return None
-    if chosen is not None and chosen != later:
+    candidates = []
+    if hardcover and library and min(hardcover) == min(library) and min(hardcover) < later:
+        candidates.append(min(hardcover))
+    if library and _study_guide_rejected(meta) and not hardcover:
+        original = min(library)
+        previous = getattr(meta, "previous_series_year", None) if meta is not None else None
+        if later >= original + 5 and (not isinstance(previous, int) or original >= previous):
+            candidates.append(original)
+    if not candidates:
         return None
-    return earliest
+    return min(candidates)
 
 
-def _consensus_year(catalog_by_year: dict[int, list[str]], file_years: list[int]) -> int | None:
+def _consensus_year(catalog_by_year: dict[int, list[str]], file_years: list[int], meta=None) -> int | None:
     """A year the catalogs and the file can share. None when nothing agrees."""
     file_set = set(file_years)
     if len(file_set) == 1:
         shared = [item for item in file_set if item in catalog_by_year]
         if len(shared) == 1:
-            earlier = _earlier_catalog_year(catalog_by_year, shared[0])
+            earlier = _earlier_catalog_year(catalog_by_year, shared[0], meta)
             if earlier is not None:
                 return earlier
             return shared[0]
@@ -688,18 +745,41 @@ def _consensus_year(catalog_by_year: dict[int, list[str]], file_years: list[int]
     wikidata = [item for item, labels in catalog_by_year.items() if "Wikidata" in labels]
     hardcover = [item for item, labels in catalog_by_year.items() if "Hardcover" in labels]
     library = [item for item, labels in catalog_by_year.items() if "Open Library" in labels]
-    earlier = _earlier_catalog_year(catalog_by_year)
+    earlier = _earlier_catalog_year(catalog_by_year, None, meta)
     if earlier is not None:
         return earlier
+    if hardcover and wikidata and min(hardcover) == min(wikidata):
+        return min(hardcover)
     if wikidata and hardcover and library and library[0] not in wikidata and library[0] not in hardcover:
         return wikidata[0]
     if wikidata and library and not hardcover and library[0] not in wikidata and len(file_set) <= 1:
-        return min(library[0], wikidata[0])
+        return wikidata[0]
     if hardcover and library and not wikidata and library[0] not in hardcover and len(file_set) <= 1:
         return hardcover[0]
     if len(file_set) == 1 and library and not wikidata and not hardcover:
         return min(file_set)
     return None
+
+
+def _chronological_year(meta, year: int, catalog_by_year: dict[int, list[str]], file_years: list[int]) -> int:
+    """An uncorroborated year cannot land before the previous book when another catalog year fits."""
+    previous = getattr(meta, "previous_series_year", None)
+    if not isinstance(previous, int) or year >= previous:
+        return year
+    labels = catalog_by_year.get(year, [])
+    corroborated = len(labels) >= 2 or year in file_years
+    if corroborated:
+        return year
+    consistent = [item for item in catalog_by_year if item >= previous]
+    if not consistent:
+        return year
+    agreed = [item for item in consistent if len(catalog_by_year[item]) >= 2 or item in file_years]
+    pool = agreed or consistent
+    for label in ("Wikidata", "Hardcover", "Open Library"):
+        named = [item for item in pool if label in catalog_by_year[item]]
+        if named:
+            return min(named)
+    return min(pool)
 
 
 def _independent(sources: list[str]) -> int:
@@ -852,7 +932,9 @@ def _catalog_rows(meta) -> list[tuple[str, str, str]]:
         elif not found and raw_name:
             found = [(raw_name, raw_index)]
         for name, index in found:
-            if name and not placeholder_series(name):
+            from keeper.wikidata import non_book_series
+
+            if name and not placeholder_series(name) and not non_book_series(name):
                 rows.append((source, name, norm_index(index)))
     return rows
 

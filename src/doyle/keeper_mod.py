@@ -249,7 +249,7 @@ def dupe_groups(connection: sqlite3.Connection, library_id: str) -> list[dict]:
     for item in groups:
         from keeper.quality import choose_best
 
-        keep_id = choose_best(item["members"])
+        keep_id = choose_best(item["members"], exact=item["group"]["kind"] == "exact")
         pixels = [(int(member["width"] or 0) * int(member["height"] or 0)) for member in item["members"]]
         sizes = [int(member["size_bytes"] or 0) for member in item["members"]]
         best_pixels = max(pixels) if pixels else 0

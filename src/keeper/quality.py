@@ -121,7 +121,7 @@ def rank_tuple(member, kind: str) -> tuple:
     return (table.get(suffix, 0), size, clean, path)
 
 
-def choose_best(members: list, kind: str = "") -> str:
+def choose_best(members: list, kind: str = "", *, exact: bool = False) -> str:
     if not members:
         return ""
     sample = members[0]
@@ -130,7 +130,9 @@ def choose_best(members: list, kind: str = "") -> str:
         ranked = rank_tuple(member, resolved)
         path = str(_value(member, "relative_path", ""))
         # Higher quality wins. On a tie, the shorter cleaner path wins.
-        return (tuple(-value if isinstance(value, (int, float)) else value for value in ranked[:-1]), len(path), path)
+        # Exact copies that still tie keep the earlier valid file date.
+        stamp = str(_value(member, "mtime", "") or "9999") if exact else ""
+        return (tuple(-value if isinstance(value, (int, float)) else value for value in ranked[:-1]), stamp, len(path), path)
 
     winner = min(members, key=key)
     return str(_value(winner, "file_id", "") or _value(winner, "id", ""))

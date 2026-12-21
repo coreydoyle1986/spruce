@@ -18,11 +18,36 @@ import httpx
 
 QUERY_URL = "https://query.wikidata.org/sparql"
 ACTION_URL = "https://www.wikidata.org/w/api.php"
-USER_AGENT = "Spruce/1.0.5 (private household library; +https://www.wikidata.org/wiki/Wikidata:Data_access)"
+USER_AGENT = "Spruce/1.0.6 (private household library; +https://www.wikidata.org/wiki/Wikidata:Data_access)"
 _QUERY_HOST = "query.wikidata.org"
 _ACTION_HOST = "www.wikidata.org"
 _SMALL = {"a", "an", "the", "of", "and", "or", "in", "on", "to", "for"}
 _SUFFIXES = {"saga", "trilogy", "tetralogy", "duology", "series", "ser", "sequence"}
+# Public Wikidata classes that are not books. A book is never filed into one of these.
+_NON_BOOK = {
+    "Q11424",  # film
+    "Q24856",  # film series
+    "Q202866",  # animated film
+    "Q506240",  # television film
+    "Q5398426",  # television series
+    "Q1259759",  # miniseries
+    "Q7889",  # video game
+    "Q7058673",  # video game series
+    "Q222910",  # soundtrack album
+    "Q29652773",  # film soundtrack
+}
+_NON_BOOK_LABEL = re.compile(
+    r"(?i)\b(?:film|movie|television|tv series|soundtrack|video game)\b"
+)
+
+
+def non_book_series(label: str) -> bool:
+    """A series label that names a film, show, game, or soundtrack is not a book series."""
+    return bool(_NON_BOOK_LABEL.search(label or ""))
+
+
+def non_book_instances(ids) -> bool:
+    return any(str(item) in _NON_BOOK for item in ids or ())
 
 
 class WikidataUnreachable(Exception):
@@ -143,6 +168,7 @@ class HttpWikidata:
             if row["series_id"]:
                 extra.append(row["series_id"])
         labels = self._labels(extra)
+        series_kinds = self._instances([row["series_id"] for row in parsed if row.get("series_id")])
         wanted = _fold(author)
         ranked = []
         for row in parsed:
@@ -171,6 +197,9 @@ class HttpWikidata:
             return None
         _score, row, names = max(ranked, key=lambda item: item[0])
         series = labels.get(row["series_id"], "") if row["series_id"] else ""
+        if series and (non_book_series(series) or non_book_instances(series_kinds.get(row["series_id"], ()))):
+            series = ""
+            row = {**row, "index": ""}
         return WikidataHit(
             row["title"] or title,
             next((name for name in names if name), author),
@@ -179,6 +208,33 @@ class HttpWikidata:
             row["index"],
             True,
         )
+
+    def _instances(self, ids: list[str]) -> dict[str, list[str]]:
+        unique = []
+        for item in ids:
+            if item and item not in unique:
+                unique.append(item)
+        if not unique:
+            return {}
+        payload = self._action(
+            {
+                "action": "wbgetentities",
+                "ids": "|".join(unique[:40]),
+                "props": "claims",
+                "format": "json",
+            }
+        )
+        found = {}
+        for qid, entity in (payload.get("entities") or {}).items():
+            if not isinstance(entity, dict):
+                continue
+            claims = entity.get("claims") or {}
+            found[qid] = [
+                _entity_id(row.get("mainsnak") or {})
+                for row in claims.get("P31") or []
+                if isinstance(row, dict)
+            ]
+        return found
 
     def _labels(self, ids: list[str]) -> dict[str, str]:
         unique = []
@@ -486,6 +542,8 @@ SELECT ?wanted ?work ?workLabel ?authorLabel ?seriesLabel ?seriesAlt ?ordinal ?d
     OPTIONAL {{ ?series skos:altLabel ?seriesAlt FILTER(LANG(?seriesAlt) = "en") }}
   }}
   OPTIONAL {{ ?work wdt:P577 ?date }}
+  OPTIONAL {{ ?work wdt:P31 ?workType }}
+  OPTIONAL {{ ?series wdt:P31 ?seriesType }}
 }}
 LIMIT 400
 """
@@ -525,6 +583,8 @@ SELECT ?work ?workLabel ?authorLabel ?seriesLabel ?seriesAlt ?ordinal ?date WHER
     OPTIONAL {{ ?series skos:altLabel ?seriesAlt FILTER(LANG(?seriesAlt) = "en") }}
   }}
   OPTIONAL {{ ?work wdt:P577 ?date }}
+  OPTIONAL {{ ?work wdt:P31 ?workType }}
+  OPTIONAL {{ ?series wdt:P31 ?seriesType }}
 }}
 LIMIT 80
 """
@@ -535,6 +595,7 @@ def _choose(payload: dict, title: str, author: str) -> WikidataHit | None:
     if not isinstance(rows, list):
         return None
     works: dict[str, list[dict]] = {}
+    blocked: set[str] = set()
     for row in rows:
         if not isinstance(row, dict):
             continue
@@ -543,8 +604,14 @@ def _choose(payload: dict, title: str, author: str) -> WikidataHit | None:
 
         if work and derivative_catalog_title(_cell(row, "workLabel") or "", title):
             continue
+        work_type = _cell(row, "workType").rsplit("/", 1)[-1]
+        if work and work_type in _NON_BOOK:
+            blocked.add(work)
+            continue
         if work:
             works.setdefault(work, []).append(row)
+    for work in blocked:
+        works.pop(work, None)
     if not works:
         return None
     from keeper.contributors import join_authors
@@ -580,6 +647,9 @@ def _main_series(rows: list[dict]) -> tuple[str, str]:
     for row in rows:
         name = _cell(row, "seriesLabel") or _cell(row, "seriesAlt")
         if not name or re.fullmatch(r"Q\d+", name):
+            continue
+        series_type = _cell(row, "seriesType").rsplit("/", 1)[-1]
+        if series_type in _NON_BOOK or non_book_series(name):
             continue
         ordinal = _cell(row, "ordinal")
         if ordinal and not re.fullmatch(r"\d+(?:\.\d+)?", ordinal):
@@ -658,12 +728,17 @@ def _hit_from_cache(saved: dict) -> WikidataHit | None:
     if not saved.get("found"):
         return None
     year = saved.get("year")
+    series = str(saved.get("series") or "")
+    index = str(saved.get("series_index") or "")
+    if non_book_series(series):
+        series = ""
+        index = ""
     return WikidataHit(
         str(saved.get("title") or ""),
         str(saved.get("author") or ""),
         year if isinstance(year, int) else None,
-        str(saved.get("series") or ""),
-        str(saved.get("series_index") or ""),
+        series,
+        index,
         bool(saved.get("confident")),
     )
 
@@ -718,6 +793,9 @@ def _action_book(entity: dict) -> dict | None:
     if not isinstance(claims, dict):
         return None
     title = str(((entity.get("labels") or {}).get("en") or {}).get("value") or "")
+    instances = [_entity_id(row.get("mainsnak") or {}) for row in claims.get("P31") or [] if isinstance(row, dict)]
+    if non_book_instances(instances):
+        return None
     authors = [_entity_id(row.get("mainsnak") or {}) for row in claims.get("P50") or [] if isinstance(row, dict)]
     series_id = ""
     index = ""
@@ -749,4 +827,5 @@ def _action_book(entity: dict) -> dict | None:
         "index": index,
         "year": year,
         "description": description,
+        "instances": [item for item in instances if item],
     }

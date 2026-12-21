@@ -992,6 +992,16 @@ def trash_leftover_copy(
     kept_relative, kept = _resolve_kept(settings, conn, prop["reason"])
     if kept is None or not kept.is_file():
         raise InvalidState("The other copy is not on disk.")
+    from keeper.capture_dates import apply_duplicate_stamp, plan_duplicate_stamp
+
+    other = conn.execute(
+        "SELECT id FROM files WHERE missing = 0 AND lower(relative_path) = lower(?)",
+        (kept_relative,),
+    ).fetchone()
+    if chosen == "incoming":
+        stamp = plan_duplicate_stamp(settings, conn, other["id"], file_row["id"]) if other is not None else None
+    else:
+        stamp = plan_duplicate_stamp(settings, conn, file_row["id"], other["id"] if other is not None else "")
     video = library.kind in {"movie", "tv", "mixed"} or src.suffix.lower() in _VIDEO
     if chosen == "existing" and video and kept.stat().st_size < src.stat().st_size:
         raise InvalidState("This copy is larger than the renamed one. Pick which file to keep.")
@@ -1015,6 +1025,7 @@ def trash_leftover_copy(
             "UPDATE proposals SET status = 'rejected', decided_at = ? WHERE id = ?",
             (utcnow(), proposal_id),
         )
+        apply_duplicate_stamp(settings, conn, stamp)
         return
     parent = src.parent
     other_videos = [
@@ -1035,6 +1046,7 @@ def trash_leftover_copy(
         (utcnow(), proposal_id),
     )
     conn.execute("UPDATE files SET missing = 1 WHERE id = ?", (file_row["id"],))
+    apply_duplicate_stamp(settings, conn, stamp)
     if parent.exists():
         _clear_leftover(library, parent, conn, proposal_id, actor)
         _prune_empty(library.root, parent)
@@ -1162,8 +1174,13 @@ def trash_exact_photo_duplicate(settings: Settings, conn, keep_id: str, extra_id
     extra = conn.execute("SELECT * FROM files WHERE id = ?", (extra_id,)).fetchone()
     if keep is None or extra is None:
         raise InvalidState("That photo is not in the library.")
-    if keep["media_type"] != "photo" or extra["media_type"] != "photo":
+    allowed = {"photo", "video"}
+    if keep["media_type"] not in allowed or extra["media_type"] not in allowed:
         raise InvalidState("Only a photo can be removed from Photos.")
+    if (keep["media_type"] == "video" or extra["media_type"] == "video") and not (
+        keep["sha256"] and keep["sha256"] == (extra["sha256"] or "")
+    ):
+        raise InvalidState("Only an exact duplicate can be removed from Photos.")
     digest = keep["sha256"] or ""
     same_bytes = bool(digest) and digest == (extra["sha256"] or "")
     same_pixels = bool(keep["pixel_hash"]) and keep["pixel_hash"] == (extra["pixel_hash"] or "")
@@ -1177,6 +1194,9 @@ def trash_exact_photo_duplicate(settings: Settings, conn, keep_id: str, extra_id
     src = resolve_under(library.root, inside_relative(library, extra["relative_path"]))
     if not src.is_file():
         raise SourceChanged("That photo is no longer in the library.")
+    from keeper.capture_dates import apply_duplicate_stamp, plan_duplicate_stamp
+
+    stamp = plan_duplicate_stamp(settings, conn, extra_id, keep_id)
     if same_bytes and sha256_file(src) != digest:
         raise InvalidState("Only an exact duplicate can be removed from Photos.")
     if not same_bytes:
@@ -1205,6 +1225,7 @@ def trash_exact_photo_duplicate(settings: Settings, conn, keep_id: str, extra_id
         raise InvalidState("Photos is mounted read-only. Nothing was moved.") from exc
     _journal(conn, "trash", extra_id, library.key or "photos", shown, parked, actor)
     conn.execute("UPDATE files SET missing = 1 WHERE id = ?", (extra_id,))
+    apply_duplicate_stamp(settings, conn, stamp)
 
 
 def trash_lookalike_photo(settings: Settings, conn, file_id: str, actor: str) -> None:
@@ -1232,6 +1253,9 @@ def trash_lookalike_photo(settings: Settings, conn, file_id: str, actor: str) ->
     src = resolve_under(library.root, inside_relative(library, extra["relative_path"]))
     if not src.is_file():
         raise SourceChanged("That photo is no longer in the library.")
+    from keeper.capture_dates import apply_duplicate_stamp, plan_duplicate_stamp
+
+    stamp = plan_duplicate_stamp(settings, conn, file_id)
     root = library.root.resolve()
     relative = src.resolve().relative_to(root).as_posix()
     dest = root / TRASH_NAME / time.strftime("%Y%m%d") / relative
@@ -1244,6 +1268,7 @@ def trash_lookalike_photo(settings: Settings, conn, file_id: str, actor: str) ->
         raise InvalidState("Photos is mounted read-only. Nothing was moved.") from exc
     _journal(conn, "trash", file_id, library.key or "photos", shown, parked, actor)
     conn.execute("UPDATE files SET missing = 1 WHERE id = ?", (file_id,))
+    apply_duplicate_stamp(settings, conn, stamp)
 
 
 def undo_latest_photo_trash(settings: Settings, conn, actor: str) -> None:

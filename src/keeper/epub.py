@@ -90,6 +90,7 @@ class BookMeta:
     opf_read: bool = False
     grammar_only: bool = False
     catalog_no_series: bool = False
+    previous_series_year: int | None = None
     matched: bool = False
     notes: list[str] = field(default_factory=list)
 
@@ -730,11 +731,20 @@ def apply_wikidata(meta: BookMeta, hit) -> None:
     from keeper.series_id import catalog_series_pair
 
     series_name, embedded_index = catalog_series_pair(folder_name(usable_text(hit.series)))
+    from keeper.wikidata import non_book_series
+
     series = series_name
+    if series and non_book_series(series):
+        series = ""
+        series_name = ""
+        embedded_index = ""
+        hit_index = ""
+    else:
+        hit_index = hit.series_index or ""
     meta.wd_title = usable_text(hit.title)
     meta.wd_author = usable_text(hit.author)
     meta.wd_series = series
-    meta.wd_index = clean_series_index(embedded_index or hit.series_index or "")
+    meta.wd_index = clean_series_index(embedded_index or hit_index)
     meta.wd_year = hit.year if isinstance(hit.year, int) else None
     if series:
         meta.series = series
@@ -879,29 +889,32 @@ def _choose_year(meta: BookMeta) -> None:
             meta.year_disputed = False
             return
         agreed = [item for item in catalog if filename_year is not None and item[1] == filename_year]
-        earliest = min(catalog, key=lambda item: item[1])
-        source, year = agreed[0] if agreed else earliest
-        catalog_years = [item[1] for item in catalog if item[0] in {"hardcover", "openlibrary"}]
-        wiki_years = [item[1] for item in catalog if item[0] == "wikidata"]
-        hardcover_years = [item[1] for item in catalog if item[0] == "hardcover"]
-        earlier_catalog = min(catalog_years) if catalog_years else None
-        library_years = [item[1] for item in catalog if item[0] == "openlibrary"]
-        earlier_supported = earlier_catalog is not None and (
-            earlier_catalog in hardcover_years
-            or (earlier_catalog in library_years and (not hardcover_years or min(hardcover_years) == earlier_catalog))
-        )
-        if (
-            catalog_years
-            and wiki_years
-            and year == min(wiki_years)
-            and min(wiki_years) > min(catalog_years)
-            and earlier_supported
-            and not (hardcover_years and min(hardcover_years) == min(wiki_years))
-        ):
-            source, year = min(
-                (item for item in catalog if item[0] in {"hardcover", "openlibrary"}),
-                key=lambda item: item[1],
-            )
+        counts: dict[int, int] = {}
+        for _source, item in catalog:
+            counts[item] = counts.get(item, 0) + 1
+        corroborated = [item for item, count in counts.items() if count >= 2]
+        if agreed:
+            source, year = agreed[0]
+        elif len(corroborated) == 1:
+            year = corroborated[0]
+            source = next(item[0] for item in catalog if item[1] == year)
+        else:
+            preferred = next((item for item in catalog if item[0] == "wikidata"), None)
+            preferred = preferred or next((item for item in catalog if item[0] == "hardcover"), None)
+            preferred = preferred or catalog[0]
+            source, year = preferred
+            library_years = [item[1] for item in catalog if item[0] == "openlibrary"]
+            wiki_years = [item[1] for item in catalog if item[0] == "wikidata"]
+            hardcover_years = [item[1] for item in catalog if item[0] == "hardcover"]
+            study_guide = bool(getattr(meta, "catalog_rejected", False)) or any("study guide" in note.casefold() or "summary" in note.casefold() for note in meta.notes)
+            if (
+                study_guide
+                and not hardcover_years
+                and library_years
+                and wiki_years
+                and min(wiki_years) >= min(library_years) + 5
+            ):
+                source, year = "openlibrary", min(library_years)
         meta.year = year
         meta.year_source = source
         meta.year_disputed = False
