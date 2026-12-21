@@ -11,7 +11,7 @@ x-audiobooks: &audiobooks "${SPRUCE_LIBRARY_AUDIOBOOKS_HOST:-${KEEPER_LIBRARY_AU
 
 services:
   spruce:
-    image: spruce:1.0.4
+    image: spruce:1.0.5
     build:
       context: .
     env_file:
@@ -27,6 +27,7 @@ services:
       KEEPER_LIBRARY_MOVIES_ROOT: /libraries/movies
       KEEPER_LIBRARY_TV_ROOT: /libraries/tv
       KEEPER_LIBRARY_PHOTOS_ROOT: /libraries/photos
+      SPRUCE_LIBRARY_PHOTOS_MOUNT: ${SPRUCE_LIBRARY_PHOTOS_MOUNT:-rw}
       KEEPER_LIBRARY_BOOKS_ROOT: /libraries/books
       KEEPER_LIBRARY_MUSIC_ROOT: /libraries/music
       KEEPER_LIBRARY_AUDIOBOOKS_ROOT: /libraries/audiobooks
@@ -67,7 +68,7 @@ services:
     restart: unless-stopped
 
   spruce-backup:
-    image: spruce:1.0.4
+    image: spruce:1.0.5
     env_file:
       - .env
     environment:
@@ -78,6 +79,7 @@ services:
       KEEPER_LIBRARY_MOVIES_ROOT: /libraries/movies
       KEEPER_LIBRARY_TV_ROOT: /libraries/tv
       KEEPER_LIBRARY_PHOTOS_ROOT: /libraries/photos
+      SPRUCE_LIBRARY_PHOTOS_MOUNT: ${SPRUCE_LIBRARY_PHOTOS_MOUNT:-rw}
       KEEPER_LIBRARY_BOOKS_ROOT: /libraries/books
       KEEPER_LIBRARY_MUSIC_ROOT: /libraries/music
       KEEPER_LIBRARY_AUDIOBOOKS_ROOT: /libraries/audiobooks

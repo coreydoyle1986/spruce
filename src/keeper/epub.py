@@ -879,7 +879,29 @@ def _choose_year(meta: BookMeta) -> None:
             meta.year_disputed = False
             return
         agreed = [item for item in catalog if filename_year is not None and item[1] == filename_year]
-        source, year = agreed[0] if agreed else min(catalog, key=lambda item: item[1])
+        earliest = min(catalog, key=lambda item: item[1])
+        source, year = agreed[0] if agreed else earliest
+        catalog_years = [item[1] for item in catalog if item[0] in {"hardcover", "openlibrary"}]
+        wiki_years = [item[1] for item in catalog if item[0] == "wikidata"]
+        hardcover_years = [item[1] for item in catalog if item[0] == "hardcover"]
+        earlier_catalog = min(catalog_years) if catalog_years else None
+        library_years = [item[1] for item in catalog if item[0] == "openlibrary"]
+        earlier_supported = earlier_catalog is not None and (
+            earlier_catalog in hardcover_years
+            or (earlier_catalog in library_years and (not hardcover_years or min(hardcover_years) == earlier_catalog))
+        )
+        if (
+            catalog_years
+            and wiki_years
+            and year == min(wiki_years)
+            and min(wiki_years) > min(catalog_years)
+            and earlier_supported
+            and not (hardcover_years and min(hardcover_years) == min(wiki_years))
+        ):
+            source, year = min(
+                (item for item in catalog if item[0] in {"hardcover", "openlibrary"}),
+                key=lambda item: item[1],
+            )
         meta.year = year
         meta.year_source = source
         meta.year_disputed = False

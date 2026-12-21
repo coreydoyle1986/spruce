@@ -145,6 +145,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         migrate(boot)
         ids = ensure_instance(boot, settings.keeper)
         mark_interrupted_scans(boot, ids["library_id"])
+        from keeper.proposals import drop_photos_video_plans
+
+        drop_photos_video_plans(boot)
+        boot.commit()
     finally:
         boot.close()
 
@@ -1467,7 +1471,8 @@ def _cleanup_cards(kconn, kind: str, look: str) -> list[dict]:
     params: list = [PLAN_VERSION]
     if kind == "movie":
         clauses.append(
-            "((f.media_type IN ('movie', 'video') AND lower(f.relative_path) NOT LIKE 'tv/%' AND lower(f.relative_path) NOT LIKE 'tv shows/%')"
+            "((f.media_type IN ('movie', 'video') AND lower(f.relative_path) NOT LIKE 'tv/%' AND lower(f.relative_path) NOT LIKE 'tv shows/%'"
+            " AND lower(f.relative_path) NOT LIKE 'photos/%' AND lower(f.relative_path) NOT LIKE 'photo/%')"
             " OR (p.reason LIKE 'Quarantine:%' AND (lower(f.relative_path) LIKE 'movies/%' OR lower(f.relative_path) LIKE 'movie/%')))"
         )
     elif kind == "tv":

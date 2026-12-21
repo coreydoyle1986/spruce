@@ -129,7 +129,11 @@ def rename_proposals(
             """(f.media_type = 'tv' OR f.media_type = 'video')
                AND (lower(f.relative_path) LIKE 'tv/%' OR lower(f.relative_path) LIKE 'tv shows/%')"""
         )
-    elif kind in {"photo", "book", "music", "audiobook"}:
+    elif kind == "photo":
+        clauses.append(
+            "(lower(f.relative_path) LIKE 'photos/%' OR lower(f.relative_path) LIKE 'photo/%' OR f.media_type = 'photo')"
+        )
+    elif kind in {"book", "music", "audiobook"}:
         clauses.append("f.media_type = ?")
         params.append(kind)
     else:
@@ -185,7 +189,11 @@ def all_pending_ids(connection: sqlite3.Connection, *, kind: str = "", confidenc
             """(f.media_type = 'tv' OR f.media_type = 'video')
                AND (lower(f.relative_path) LIKE 'tv/%' OR lower(f.relative_path) LIKE 'tv shows/%')"""
         )
-    elif kind in {"photo", "book", "music", "audiobook"}:
+    elif kind == "photo":
+        clauses.append(
+            "(lower(f.relative_path) LIKE 'photos/%' OR lower(f.relative_path) LIKE 'photo/%' OR f.media_type = 'photo')"
+        )
+    elif kind in {"book", "music", "audiobook"}:
         clauses.append("f.media_type = ?")
         params.append(kind)
     else:

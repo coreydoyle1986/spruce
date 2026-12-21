@@ -719,6 +719,9 @@ def scan_library(
             library_id,
             prefixes=[scope_rel] if scope_rel else prefixes,
         )
+        from keeper.proposals import drop_photos_video_plans
+
+        drop_photos_video_plans(conn)
         conn.commit()
         from keeper.book_fix import save_series_unsure
 

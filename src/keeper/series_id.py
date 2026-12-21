@@ -211,6 +211,67 @@ def series_related(left: str, right: str) -> bool:
     return len(b) <= len(a) and a[: len(b)] == b
 
 
+_ACRONYM_SKIP = {"the", "of", "a", "an", "and", "in", "to", "for"}
+
+
+def _series_words(name: str) -> list[str]:
+    text = re.sub(r"[^A-Za-z0-9]+", " ", str(name or ""))
+    return [word for word in text.split() if word]
+
+
+def series_initialism(short: str, long: str) -> bool:
+    """True when short is the initials of the words in long.
+
+    Small words may be kept or skipped, and a leading article may be dropped.
+    The short name has to be one token of at least two letters.
+    """
+    token = re.sub(r"[^A-Za-z]", "", str(short or ""))
+    if len(token) < 2 or not token.isalpha() or len(_series_words(short)) != 1:
+        return False
+    words = _series_words(long)
+    if len(words) < 2:
+        return False
+    variants = [words]
+    skipped = [word for word in words if word.casefold() not in _ACRONYM_SKIP]
+    if skipped and skipped != words:
+        variants.append(skipped)
+    if words[0].casefold() in {"the", "a", "an"}:
+        rest = words[1:]
+        if rest:
+            variants.append(rest)
+            skipped_rest = [word for word in rest if word.casefold() not in _ACRONYM_SKIP]
+            if skipped_rest and skipped_rest != rest:
+                variants.append(skipped_rest)
+    folded = token.casefold()
+    for variant in variants:
+        initials = "".join(word[0] for word in variant if word)
+        if len(initials) >= 2 and initials.casefold() == folded:
+            return True
+    return False
+
+
+def series_names_agree(left: str, right: str, left_index: str = "", right_index: str = "") -> bool:
+    """Same series, a longer form, or an acronym when both series numbers agree."""
+    if not left or not right:
+        return False
+    if series_key(left) and series_key(left) == series_key(right):
+        return True
+    if series_related(left, right):
+        return True
+    if not left_index or not right_index:
+        return False
+    if _slot_index(left_index) != _slot_index(right_index):
+        return False
+    return series_initialism(left, right) or series_initialism(right, left)
+
+
+def _slot_index(value: str) -> str:
+    text = str(value or "").strip().lstrip("0")
+    if text.endswith(".0"):
+        text = text[:-2]
+    return text or ("0" if str(value or "").strip() else "")
+
+
 def shorter_series_name(left: str, right: str) -> str:
     """The name with fewer significant words. Articles do not count."""
     if len(series_key(left).split()) <= len(series_key(right).split()):
@@ -865,7 +926,14 @@ def apply_series_decision(meta) -> bool:
         return False
     clusters: dict[str, list[Clue]] = {}
     for clue in clues:
-        clusters.setdefault(series_key(clue.series), []).append(clue)
+        key = series_key(clue.series)
+        for other in clues:
+            if other is clue or not clue.index or clue.index != other.index:
+                continue
+            if series_initialism(clue.series, other.series):
+                key = series_key(other.series) or key
+                break
+        clusters.setdefault(key, []).append(clue)
     best = None
     for group in clusters.values():
         sources = {clue.source for clue in group}
@@ -895,7 +963,11 @@ def apply_series_decision(meta) -> bool:
             meta.series_source = {"opf": "file", "folder": "file", "filename": "filename", "hardcover": "hardcover"}.get(display.source, display.source)
         names = ", ".join(sorted({clue.source for clue in best}))
         meta.notes.append(f"Series {display.series} {chosen_index} is confirmed by {names}.")
-        outliers = [clue for clue in clues if series_key(clue.series) != series_key(display.series)]
+        outliers = [
+            clue
+            for clue in clues
+            if not series_names_agree(clue.series, display.series, clue.index, chosen_index)
+        ]
         if outliers:
             meta.notes.append("A source named a different series and was set aside.")
         meta.needs_look = False
@@ -903,7 +975,7 @@ def apply_series_decision(meta) -> bool:
     hardcover = next((clue for clue in clues if clue.source == "hardcover" and clue.index), None)
     opposed = {}
     for clue in clues:
-        if hardcover and series_key(clue.series) != series_key(hardcover.series):
+        if hardcover and not series_names_agree(clue.series, hardcover.series, clue.index, hardcover.index):
             opposed.setdefault(series_key(clue.series), set()).add(clue.source)
     if hardcover is not None and getattr(meta, "hc_sure", False) and not any(len(sources) >= 2 for sources in opposed.values()):
         meta.series = hardcover.series
@@ -913,7 +985,9 @@ def apply_series_decision(meta) -> bool:
         meta.needs_look = False
         return True
     explicit = [clue for clue in clues if clue.source in {"filename", "opf", "folder"} and clue.index]
-    if explicit and all(series_key(clue.series) == series_key(explicit[0].series) for clue in clues):
+    if explicit and all(
+        series_names_agree(clue.series, explicit[0].series, clue.index, explicit[0].index) for clue in clues
+    ):
         indexes = {clue.index for clue in clues if clue.index}
         if len(indexes) == 1:
             meta.series = explicit[0].series
@@ -933,7 +1007,8 @@ def apply_series_decision(meta) -> bool:
     opf = next((clue for clue in clues if clue.source == "opf" and clue.index), None)
     if opf is not None:
         contradicted = any(
-            series_key(clue.series) != series_key(opf.series) or (clue.index and clue.index != opf.index)
+            not series_names_agree(clue.series, opf.series, clue.index or opf.index, opf.index)
+            or (clue.index and clue.index != opf.index)
             for clue in clues
             if clue.source != "opf"
         )
@@ -941,7 +1016,7 @@ def apply_series_decision(meta) -> bool:
             clue
             for clue in clues
             if clue.source != "opf"
-            and series_key(clue.series) == series_key(opf.series)
+            and series_names_agree(clue.series, opf.series, clue.index or opf.index, opf.index)
             and (not clue.index or not opf.index or clue.index == opf.index)
         ]
         if support and not contradicted:
@@ -963,9 +1038,78 @@ def apply_series_decision(meta) -> bool:
     return False
 
 
+def _strong_series_slot(meta, series: str, index: str) -> bool:
+    """Hardcover or Wikidata places this book in this series slot."""
+    for name, number in (
+        (getattr(meta, "hc_series", ""), getattr(meta, "hc_index", "")),
+        (getattr(meta, "wd_series", ""), getattr(meta, "wd_index", "")),
+    ):
+        if name and number and series_names_agree(str(name), series, str(number), index):
+            return True
+    return False
+
+
+def _restore_series_after_collision(meta) -> None:
+    """Drop a weak slot claim. Keep a series that Hardcover or Wikidata actually named."""
+    hc_series = str(getattr(meta, "hc_series", "") or "")
+    hc_index = str(getattr(meta, "hc_index", "") or "")
+    wd_series = str(getattr(meta, "wd_series", "") or "")
+    wd_index = str(getattr(meta, "wd_index", "") or "")
+    if hc_series:
+        meta.series = hc_series
+        meta.series_index = hc_index
+        meta.series_source = "hardcover"
+    elif wd_series:
+        meta.series = wd_series
+        meta.series_index = wd_index
+        meta.series_source = "wikidata"
+    else:
+        meta.series = ""
+        meta.series_index = ""
+        meta.series_source = ""
+    meta.notes = [note for note in meta.notes if "share this series number" not in note]
+
+
+def resolve_series_slot_collisions(metas: list) -> None:
+    """A lower-authority slot claim yields to Hardcover or Wikidata.
+
+    When one book is confirmed in the slot and the other book's claim is only
+    from the file or Open Library, the unconfirmed book loses that series.
+    Two strong claims for the same slot stay in Needs review.
+    """
+    from keeper.epub import _author_key, _fold
+
+    def author_of(meta) -> str:
+        return _author_key(getattr(meta, "author", "")) or _fold(getattr(meta, "author", ""))
+
+    groups: dict[tuple[str, str, str], list] = {}
+    for meta in metas:
+        if getattr(meta, "omnibus", False) or not meta.series or not meta.series_index:
+            continue
+        key = (author_of(meta), series_key(meta.series), _slot_index(meta.series_index) or "0")
+        groups.setdefault(key, []).append(meta)
+    for members in groups.values():
+        titles = {_fold(meta.title) for meta in members if meta.title}
+        if len(titles) < 2:
+            continue
+        series = members[0].series
+        index = str(members[0].series_index)
+        strong = [meta for meta in members if _strong_series_slot(meta, series, index)]
+        strong_titles = {_fold(meta.title) for meta in strong if meta.title}
+        if len(strong_titles) != 1:
+            continue
+        for meta in members:
+            if meta in strong:
+                meta.notes = [note for note in meta.notes if "share this series number" not in note]
+                continue
+            _restore_series_after_collision(meta)
+
+
 def flag_series_collisions(metas: list) -> None:
     """Two different books on one series number both need a look."""
     from keeper.epub import _author_key, _fold
+
+    resolve_series_slot_collisions(metas)
 
     def author_of(meta) -> str:
         return _author_key(getattr(meta, "author", "")) or _fold(getattr(meta, "author", ""))
@@ -1089,6 +1233,7 @@ def corroborate_library(metas: list) -> None:
             meta.series = meta.hc_series
             meta.series_index = meta.hc_index
             meta.series_source = "hardcover"
+    resolve_series_slot_collisions(metas)
     _repair_years(metas, author_of)
     groups: dict[tuple[str, str], list] = {}
     for meta in metas:

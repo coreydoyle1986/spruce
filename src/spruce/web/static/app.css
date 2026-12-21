@@ -43,6 +43,10 @@ a { color: var(--spruce); }
 .main > p.row a { color: #E7F6EE; }
 .main > .row button.secondary, .main > .row .button.secondary { color: #F4FBF7; border-color: rgba(247, 250, 248, 0.35); }
 .main > .row button:not(.secondary):not(.danger) { background: var(--mint); color: #0E1512; }
+[data-theme="dark"] .main > .row button:not(.secondary):not(.danger) { background: var(--mint); color: #ffffff; }
+[data-theme="dark"] .main > .row button:not(.secondary):not(.danger):hover:not(:disabled),
+[data-theme="dark"] .main > .row button:not(.secondary):not(.danger):focus-visible { background: #1E8F64; color: #ffffff; }
+[data-theme="dark"] .main > .row button:not(.secondary):not(.danger):disabled { color: #ffffff; opacity: 0.55; }
 h1 { margin: 0; font-size: 1.8rem; letter-spacing: -0.03em; }
 .muted { color: var(--muted); }
 .card { background: var(--card); color: var(--ink); border: 1px solid var(--border); border-radius: 16px; padding: 16px; box-shadow: var(--shadow); margin-bottom: 12px; }

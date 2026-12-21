@@ -26,13 +26,48 @@ class LibrarySource:
         return self.enabled and self.root.is_dir()
 
 
-def photos_dedupe_trash(env: dict[str, str] | None = None) -> bool:
+def _photos_mount_mode(env: dict[str, str]) -> str:
+    """SPRUCE_LIBRARY_PHOTOS_MOUNT wins. The older KEEPER name is the fallback."""
+    spruce = str(env.get("SPRUCE_LIBRARY_PHOTOS_MOUNT", "") or "").strip().lower()
+    if spruce:
+        return spruce
+    return str(env.get("KEEPER_LIBRARY_PHOTOS_MOUNT", "") or "").strip().lower()
+
+
+def photos_root_writable(root: Path | str | None) -> bool:
+    """True when the Photos folder is absent, or present and actually writable.
+
+    A Docker :ro mount can leave the environment saying rw. The filesystem flag
+    and the write bit are what the banner has to follow.
+    """
+    if root is None:
+        return True
+    path = Path(root)
+    if not path.exists():
+        return True
+    try:
+        if hasattr(os, "statvfs"):
+            flags = os.statvfs(path).f_flag
+            readonly = getattr(os, "ST_RDONLY", 1)
+            if flags & readonly:
+                return False
+        return os.access(path, os.W_OK)
+    except OSError:
+        return False
+
+
+def photos_dedupe_trash(env: dict[str, str] | None = None, root: Path | str | None = None) -> bool:
     """True only when Photos is mounted read-write for exact-duplicate trash.
 
     This is not a general write switch. Renames and every other Photos change stay off.
+    An unset mount stays read-only. An explicit rw still has to match the folder
+    when that folder is on disk.
     """
     env = os.environ if env is None else env
-    return env.get("KEEPER_LIBRARY_PHOTOS_MOUNT", "").strip().lower() == "rw"
+    mode = _photos_mount_mode(env)
+    if mode != "rw":
+        return False
+    return photos_root_writable(root)
 
 
 def _library_overlay(settings) -> dict:
@@ -148,7 +183,7 @@ def libraries_for(settings, environ: dict[str, str] | None = None) -> list[Libra
                 host_path=host,
                 enabled=bool(host),
                 writable=writable,
-                dedupe_trash=kind == "photo" and photos_dedupe_trash(env),
+                dedupe_trash=kind == "photo" and photos_dedupe_trash(env, root),
             )
         )
     return found

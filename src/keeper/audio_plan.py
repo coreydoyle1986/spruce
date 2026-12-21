@@ -108,7 +108,7 @@ class MusicBrainz:
             return self.transport(artist=artist, album=album, mbid=mbid)
         import httpx
 
-        headers = {"User-Agent": "Spruce/1.0.4 (local)", "Accept": "application/json"}
+        headers = {"User-Agent": "Spruce/1.0.5 (local)", "Accept": "application/json"}
         with httpx.Client(timeout=8.0, headers=headers) as client:
             self.requests += 1
             if mbid:

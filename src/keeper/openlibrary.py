@@ -16,7 +16,7 @@ import httpx
 
 HOST = "openlibrary.org"
 SEARCH_URL = "https://openlibrary.org/search.json"
-USER_AGENT = "Spruce/1.0.4 (private household library; metadata fallback)"
+USER_AGENT = "Spruce/1.0.5 (private household library; metadata fallback)"
 _WORK = re.compile(r"^/works/OL\d+W$")
 _AUTHOR = re.compile(r"^/authors/OL\d+A$")
 _SERIES = re.compile(r"^/series/OL\d+L$")

@@ -1,4 +1,4 @@
-# Spruce 1.0.4
+# Spruce 1.0.5
 
 Spruce cleans up a media library and resolves duplicates. It scans Movies, TV Shows, Books, Music, Audiobooks, and Photos, shows what is ready and what needs a look, and moves discarded copies to trash so a change can be undone.
 
@@ -96,7 +96,7 @@ PYTHONPATH=src python -m pytest
 The Dockerfile uses `python:3.12-slim-bookworm`, which publishes `linux/amd64` and `linux/arm64`. Build both with:
 
 ```bash
-docker buildx build --platform linux/amd64,linux/arm64 -t spruce:1.0.4 .
+docker buildx build --platform linux/amd64,linux/arm64 -t spruce:1.0.5 .
 ```
 
 ## Release

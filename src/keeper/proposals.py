@@ -534,6 +534,31 @@ def fix_sentence(renames: int, subs: int, unknown: int, needs: int = 0, copies: 
     return ", ".join(parts)
 
 
+def drop_photos_video_plans(conn: sqlite3.Connection) -> int:
+    """Pending movie plans for files under Photos do not belong on Movies.
+
+    Quarantine rows stay. They are the Photos copies. A leftover rename plan
+    from an older scan is removed so Movies clears without editing the database.
+    """
+    rows = conn.execute(
+        """
+        SELECT p.id
+        FROM proposals p
+        JOIN files f ON f.id = p.file_id
+        WHERE p.status = 'pending'
+          AND f.media_type != 'photo'
+          AND (lower(f.relative_path) LIKE 'photos/%' OR lower(f.relative_path) LIKE 'photo/%')
+          AND p.reason NOT LIKE 'Quarantine:%'
+        """
+    ).fetchall()
+    if not rows:
+        return 0
+    ids = [row["id"] for row in rows]
+    marks = ",".join("?" for _ in ids)
+    conn.execute(f"DELETE FROM proposals WHERE id IN ({marks})", ids)
+    return len(ids)
+
+
 def _in_this_library(relative: str, kind: str) -> bool:
     """True when this file belongs on the page for that library. Photos never belong on Movies."""
     folded = str(relative or "").casefold()
@@ -718,14 +743,14 @@ def _pending_sets(
         params.append(library_id)
     visible_rows = conn.execute(
         f"""
-        SELECT p.id FROM proposals p
+        SELECT p.id, f.relative_path FROM proposals p
         JOIN files f ON f.id = p.file_id
         WHERE p.library_id = ? AND p.status = 'pending' AND f.missing = 0
           AND f.media_type IN ({marks}){dupe}
         """,
         params,
     ).fetchall()
-    visible = [row["id"] for row in visible_rows]
+    visible = [row["id"] for row in visible_rows if not kind or _in_this_library(row["relative_path"], kind)]
     hidden_rows = conn.execute(
         """
         SELECT p.id FROM proposals p
@@ -749,14 +774,14 @@ def _approved_ids(conn: sqlite3.Connection, library_id: str, tool: str, kind: st
         params.append(library_id)
     rows = conn.execute(
         f"""
-        SELECT p.id FROM proposals p
+        SELECT p.id, f.relative_path FROM proposals p
         JOIN files f ON f.id = p.file_id
         WHERE p.library_id = ? AND p.status = 'approved' AND f.missing = 0
           AND f.media_type IN ({marks}){dupe}
         """,
         params,
     ).fetchall()
-    return [row["id"] for row in rows]
+    return [row["id"] for row in rows if not kind or _in_this_library(row["relative_path"], kind)]
 
 
 def _count_lines(conn, visible: list[str], hidden: list[str], kind: str) -> list[str]:

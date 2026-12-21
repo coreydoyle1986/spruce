@@ -498,6 +498,9 @@ def _year(meta, allow_reprints: bool = False, trust_identity: bool = False) -> F
             passed = True
         elif len(agreed) == 1:
             year = agreed[0]
+            earlier = _earlier_catalog_year(catalog_by_year, year)
+            if earlier is not None:
+                year = earlier
             passed = True
         elif allow_reprints and originals and (
             (reprints and len(originals) + len(reprints) == len(catalog_by_year)) or max(catalog_by_year) - earliest <= 1
@@ -542,6 +545,9 @@ def _year(meta, allow_reprints: bool = False, trust_identity: bool = False) -> F
         agreed = [item for item in file_years if item in catalog_by_year]
         if len(agreed) == 1:
             year = agreed[0]
+            earlier = _earlier_catalog_year(catalog_by_year, year)
+            if earlier is not None:
+                year = earlier
             sources = grouped.get(year, [])
             passed = True
             disagreed = ""
@@ -568,6 +574,9 @@ def _year(meta, allow_reprints: bool = False, trust_identity: bool = False) -> F
                 disagreed = ""
         elif not file_years and catalog_by_year:
             original = _original_year_over_reprint(catalog_by_year, file_years)
+            if original is None:
+                preferred_wiki = next((item for item, labels in catalog_by_year.items() if "Wikidata" in labels), None)
+                original = _earlier_catalog_year(catalog_by_year, preferred_wiki)
             if original is not None:
                 year = original
             else:
@@ -643,22 +652,49 @@ def _hardcover_filename_consensus(meta) -> int | None:
     return None
 
 
+def _earlier_catalog_year(catalog_by_year: dict[int, list[str]], chosen: int | None = None) -> int | None:
+    """Earliest Hardcover or Open Library year when the chosen year is a later Wikidata date."""
+    hardcover = [item for item, labels in catalog_by_year.items() if "Hardcover" in labels]
+    library = [item for item, labels in catalog_by_year.items() if "Open Library" in labels]
+    wikidata = [item for item, labels in catalog_by_year.items() if "Wikidata" in labels]
+    supported = list(hardcover)
+    if library and (not hardcover or min(library) == min(hardcover)):
+        supported.append(min(library))
+    if not supported or not wikidata:
+        return None
+    earliest = min(supported)
+    later = min(wikidata)
+    if later <= earliest:
+        return None
+    if hardcover and min(hardcover) == later:
+        return None
+    if chosen is not None and chosen != later:
+        return None
+    return earliest
+
+
 def _consensus_year(catalog_by_year: dict[int, list[str]], file_years: list[int]) -> int | None:
     """A year the catalogs and the file can share. None when nothing agrees."""
     file_set = set(file_years)
     if len(file_set) == 1:
         shared = [item for item in file_set if item in catalog_by_year]
         if len(shared) == 1:
+            earlier = _earlier_catalog_year(catalog_by_year, shared[0])
+            if earlier is not None:
+                return earlier
             return shared[0]
     if len(catalog_by_year) >= 2 and max(catalog_by_year) - min(catalog_by_year) <= 1:
         return None
     wikidata = [item for item, labels in catalog_by_year.items() if "Wikidata" in labels]
     hardcover = [item for item, labels in catalog_by_year.items() if "Hardcover" in labels]
     library = [item for item, labels in catalog_by_year.items() if "Open Library" in labels]
+    earlier = _earlier_catalog_year(catalog_by_year)
+    if earlier is not None:
+        return earlier
     if wikidata and hardcover and library and library[0] not in wikidata and library[0] not in hardcover:
         return wikidata[0]
     if wikidata and library and not hardcover and library[0] not in wikidata and len(file_set) <= 1:
-        return wikidata[0]
+        return min(library[0], wikidata[0])
     if hardcover and library and not wikidata and library[0] not in hardcover and len(file_set) <= 1:
         return hardcover[0]
     if len(file_set) == 1 and library and not wikidata and not hardcover:
@@ -850,7 +886,7 @@ def _prefer_shelf_series(catalog: list, file_series: str, folder_series: str) ->
 
 
 def _series(meta) -> FieldVerdict:
-    from keeper.series_id import canonical_series, series_key
+    from keeper.series_id import canonical_series, series_key, series_names_agree
 
     if meta.omnibus:
         return FieldVerdict("series", "", "", "NEEDS LOOK", "this looks like an omnibus")
@@ -889,10 +925,13 @@ def _series(meta) -> FieldVerdict:
         catalog_name = catalog[0][1]
         catalog_index = norm_index(catalog[0][2])
         same_name = normalize_file_series(file_series) and normalize_file_series(file_series) == normalize_file_series(catalog_name)
-        from keeper.series_id import imprint_series, series_related
+        from keeper.series_id import imprint_series, series_names_agree, series_related
 
         imprint = imprint_series(file_series, getattr(meta, "publisher", "") or "")
-        if (same_name or series_related(file_series, catalog_name)) and (not file_index or not catalog_index or file_index == catalog_index):
+        names_agree = same_name or series_related(file_series, catalog_name) or series_names_agree(
+            file_series, catalog_name, file_index, catalog_index
+        )
+        if names_agree and (not file_index or not catalog_index or file_index == catalog_index):
             folders = getattr(meta, "library_folder_names", None) or {}
             from keeper.series_id import series_key as _series_key
 
@@ -997,7 +1036,9 @@ def _series(meta) -> FieldVerdict:
             meta.series_source = "library"
             label = f"{meta.series} #{meta.series_index}" if meta.series_index else meta.series
             return FieldVerdict("series", label, "your library", "PASS", "matches the other books in this folder")
-    if source == "" and series_key(name) and series_key(name) == series_key(file_series) and index == file_index:
+    if source == "" and series_key(name) and (
+        series_key(name) == series_key(file_series) or series_names_agree(file_series, name, file_index, index)
+    ) and index == file_index:
         source = catalog[0][0]
     if source == "":
         if name:
@@ -1011,7 +1052,12 @@ def _series(meta) -> FieldVerdict:
             "NEEDS LOOK",
             f"catalog says {name} #{index}".strip() + (f", file says {file_series} #{file_index}".strip() if file_series or file_index else ""),
         )
-    if file_series and series_key(file_series) != series_key(name) and _independent([source, "filename"]) < 2:
+    if (
+        file_series
+        and series_key(file_series) != series_key(name)
+        and not series_names_agree(file_series, name, file_index, index)
+        and _independent([source, "filename"]) < 2
+    ):
         return FieldVerdict("series", name, source, "NEEDS LOOK", f"catalog says {name}, file says {file_series}")
     if any("has a series in the library" in note for note in meta.notes) and not meta.series and not meta.catalog_no_series:
         return FieldVerdict("series", "", "library", "NEEDS LOOK", "this author has a series in the library")
@@ -1042,7 +1088,7 @@ def _hardcover_integer_index(catalog: list[tuple[str, str, str]], file_index: st
 
 def _resolved_series(catalog: list[tuple[str, str, str]], file_series: str, file_index: str) -> tuple[str, str, str]:
     """A number the filename shares with one catalog wins. A lone dissent does not."""
-    from keeper.series_id import series_key
+    from keeper.series_id import series_key, series_names_agree
 
     file_index = norm_index(file_index)
     numbers = {norm_index(index) for _source, _name, index in catalog if norm_index(index)}
@@ -1059,7 +1105,11 @@ def _resolved_series(catalog: list[tuple[str, str, str]], file_series: str, file
         number = norm_index(index)
         if number:
             indexes.setdefault(number, []).append(source)
-    if file_series and series_key(file_series) not in names and names:
+    if file_series and names and not any(
+        series_key(file_series) == series_key(item[1])
+        or series_names_agree(file_series, item[1], file_index, item[2])
+        for item in catalog
+    ):
         catalog_index = next((item[2] for item in catalog if item[2]), "")
         return "", next(iter(names.values()))[1], catalog_index or file_index
     file_index = norm_index(file_index)
@@ -1075,7 +1125,10 @@ def _resolved_series(catalog: list[tuple[str, str, str]], file_series: str, file
         if not indexes and names:
             source, name = next(iter(names.values()))
             allies = [item[0] for item in catalog if series_key(item[1]) == series_key(name)]
-            if file_series and series_key(file_series) == series_key(name):
+            if file_series and (
+                series_key(file_series) == series_key(name)
+                or series_names_agree(file_series, name, file_index, "")
+            ):
                 allies.append("filename")
             if _independent(allies) >= 2:
                 return source, name, ""
