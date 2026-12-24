@@ -62,5 +62,5 @@ if sys.platform == "darwin":
         name="Spruce.app",
         icon=icon if Path(icon).is_file() else None,
         bundle_identifier="com.spruce.desktop",
-        info_plist={"CFBundleName": "Spruce", "CFBundleShortVersionString": "1.0.7"},
+        info_plist={"CFBundleName": "Spruce", "CFBundleShortVersionString": "1.0.8"},
     )

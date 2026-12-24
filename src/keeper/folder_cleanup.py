@@ -23,6 +23,10 @@ _KEEP_ART = {
 _WWW = re.compile(r"(?i)^www\.[^/]+\.(?:jpe?g|png|webp)$")
 _HOST = re.compile(r"(?i)(?:^|[._-])(?:www\.)?[a-z0-9-]{2,}\.(?:com|net|org|to|tv|cc|info)(?:[._-]|$)")
 _FORCED = re.compile(r"(?i)(?:^|[^a-z])(?:forced|sdh|hi|cc)(?:[^a-z]|$)")
+_SDH = re.compile(r"(?i)(?:^|[^a-z])(?:sdh|hi|cc)(?:[^a-z]|$)")
+_FORCED_ONLY = re.compile(r"(?i)(?:^|[^a-z])forced(?:[^a-z]|$)")
+_TINY_SUBTITLE = 4096
+_FULL_SUBTITLE = 10240
 
 
 def is_release_junk(relative: str) -> bool:
@@ -81,6 +85,210 @@ def subtitle_removals(names: list[str], preferred: str) -> list[str]:
     return remove
 
 
+def video_stem_subtitle(name: str, video_stems: set[str]) -> bool:
+    """True when the file is exactly ``video_stem.srt`` for a video in this folder."""
+    stem = PurePosixPath(str(name or "")).stem
+    suffix = PurePosixPath(str(name or "")).suffix.lower()
+    return suffix == ".srt" and stem.casefold() in {item.casefold() for item in video_stems}
+
+
+def _english_file_code(preferred: str) -> str:
+    if preferred in {"en", "eng"}:
+        return "eng"
+    return preferred or "en"
+
+
+def classify_preferred_srts(tracks: list[tuple[str, int]]) -> dict[str, object]:
+    """Pick one full preferred subtitle, one tiny forced track, and the redundant rest.
+
+    A file under 4096 bytes is a forced/signs stub only when a real track of at
+    least 10240 bytes is in the same list. Hearing-impaired tracks stay.
+    """
+    fulls = [(name, size) for name, size in tracks if size >= _FULL_SUBTITLE]
+    if not fulls:
+        return {"primary": "", "forced": "", "extras": []}
+    largest = max(fulls, key=lambda item: (item[1], -len(item[0]), item[0].casefold()))
+    non_sdh = [item for item in fulls if not _SDH.search(item[0])]
+    if non_sdh:
+        best = max(non_sdh, key=lambda item: (item[1], -len(item[0]), item[0].casefold()))
+        primary = best if best[1] >= int(largest[1] * 0.8) else largest
+    else:
+        primary = largest
+    tinies = [(name, size) for name, size in tracks if 0 < size < _TINY_SUBTITLE and name != primary[0]]
+    marked = [item for item in tinies if _FORCED_ONLY.search(item[0])]
+    pool = marked or tinies
+    forced = min(pool, key=lambda item: (item[1], len(item[0]), item[0].casefold())) if pool else None
+    extras = []
+    for name, size in tracks:
+        if name == primary[0] or (forced and name == forced[0]):
+            continue
+        if size >= _FULL_SUBTITLE and _SDH.search(name):
+            continue
+        extras.append(name)
+    return {"primary": primary[0], "forced": forced[0] if forced else "", "extras": extras}
+
+
+def preferred_subtitle_names(stem: str, preferred: str) -> tuple[str, str]:
+    code = _english_file_code(preferred)
+    return f"{stem}.{code}.srt", f"{stem}.{code}.forced.srt"
+
+
+def _row_name(row) -> str:
+    return PurePosixPath(str(row["relative_path"] or "")).name
+
+
+def _row_size(row) -> int:
+    try:
+        value = row["size_bytes"]
+    except (KeyError, IndexError, TypeError):
+        value = 0
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _preferred_srt_tracks(subs, preferred: str, video_stems: set[str]) -> list[tuple[str, int]]:
+    tracks = []
+    seen = set()
+    for row in subs:
+        name = _row_name(row)
+        if PurePosixPath(name).suffix.lower() != ".srt":
+            continue
+        key = name.casefold()
+        if key in seen:
+            continue
+        code = subtitle_lang_code(name)
+        stem_match = video_stem_subtitle(name, video_stems)
+        preferred_track = stem_match or code == preferred or _preferred_variant(name, preferred)
+        if not preferred_track:
+            continue
+        seen.add(key)
+        tracks.append((name, _row_size(row)))
+    return tracks
+
+
+def _preferred_plan(subs, preferred: str, video_stems: set[str]) -> dict[str, object]:
+    if preferred == "all":
+        return {"primary": "", "forced": "", "extras": []}
+    return classify_preferred_srts(_preferred_srt_tracks(subs, preferred, video_stems))
+
+
+def _redundant_preferred_srts(subs, preferred: str, video_stems: set[str]) -> set[str]:
+    plan = _preferred_plan(subs, preferred, video_stems)
+    return {str(name) for name in plan.get("extras") or []}
+
+
+def _kept_preferred_names(subs, preferred: str, video_stems: set[str]) -> set[str]:
+    plan = _preferred_plan(subs, preferred, video_stems)
+    kept = set()
+    if plan.get("primary"):
+        kept.add(str(plan["primary"]))
+    if plan.get("forced"):
+        kept.add(str(plan["forced"]))
+    return kept
+
+
+def settle_preferred_subtitles(folder: Path, preferred: str, conn=None, library=None) -> None:
+    """Rename the full track to ``Title.eng.srt`` and one tiny stub to ``.eng.forced.srt``."""
+    if preferred == "all" or not folder.is_dir():
+        return
+    try:
+        entries = [item for item in folder.iterdir() if item.is_file()]
+    except OSError:
+        return
+    videos = [item for item in entries if item.suffix.lower() in _VIDEO]
+    subs = [item for item in entries if item.suffix.lower() == ".srt"]
+    if not videos or len(subs) < 2:
+        return
+    if len(videos) == 1:
+        groups = {videos[0].stem: subs}
+    else:
+        groups = {}
+        for video in videos:
+            groups[video.stem] = [item for item in subs if item.name.startswith(video.stem)]
+    for stem, files in groups.items():
+        _settle_subtitle_group(folder, stem, files, preferred, conn, library)
+
+
+def _settle_subtitle_group(folder: Path, stem: str, files: list[Path], preferred: str, conn, library) -> None:
+    video_stems = {stem}
+    chosen = []
+    for path in files:
+        code = subtitle_lang_code(path.name)
+        preferred_track = (
+            video_stem_subtitle(path.name, video_stems)
+            or code == preferred
+            or _preferred_variant(path.name, preferred)
+        )
+        if not preferred_track:
+            continue
+        try:
+            size = path.stat().st_size
+        except OSError:
+            continue
+        chosen.append((path.name, size, path))
+    plan = classify_preferred_srts([(name, size) for name, size, _path in chosen])
+    primary_name = str(plan.get("primary") or "")
+    forced_name = str(plan.get("forced") or "")
+    if not primary_name:
+        return
+    by_name = {name: path for name, _size, path in chosen}
+    primary = by_name.get(primary_name)
+    forced = by_name.get(forced_name) if forced_name else None
+    if primary is None:
+        return
+    primary_dest, forced_dest = preferred_subtitle_names(stem, preferred)
+    primary_path = folder / primary_dest
+    forced_path = folder / forced_dest
+    if forced is not None and forced.resolve() == primary.resolve():
+        forced = None
+    if forced is not None and forced_path.resolve() != forced.resolve():
+        if forced_path.exists() and forced_path.resolve() != forced.resolve():
+            parked = _park_subtitle(folder, forced_path)
+            if primary.resolve() == forced_path.resolve():
+                primary = parked
+        _rename_subtitle(forced, forced_path, conn, library)
+        if primary is not None and primary.resolve() == forced.resolve():
+            primary = forced_path
+    if primary is not None and primary_path.resolve() != primary.resolve():
+        if primary_path.exists() and primary_path.resolve() != primary.resolve():
+            parked = _park_subtitle(folder, primary_path)
+            if forced is not None and forced.resolve() == primary_path.resolve():
+                forced = parked
+        _rename_subtitle(primary, primary_path, conn, library)
+
+
+def _park_subtitle(folder: Path, path: Path) -> Path:
+    parked = folder / f".spruce-sub-{uuid.uuid4().hex}{path.suffix.lower()}"
+    os_rename(path, parked)
+    return parked
+
+
+def _rename_subtitle(source: Path, dest: Path, conn, library) -> None:
+    if source.resolve() == dest.resolve():
+        return
+    old_display = ""
+    new_display = ""
+    if library is not None:
+        from keeper.plex_apply import _display_relative
+
+        old_display = _display_relative(library, source)
+        new_display = _display_relative(library, dest)
+    os_rename(source, dest)
+    if conn is not None and old_display and new_display and old_display != new_display:
+        conn.execute(
+            "UPDATE files SET relative_path = ? WHERE relative_path = ? AND missing = 0",
+            (new_display, old_display),
+        )
+
+
+def os_rename(source: Path, dest: Path) -> None:
+    import os
+
+    os.rename(source, dest)
+
+
 def plan_folder_cleanup(rows, preferred: str) -> list[tuple[object, str]]:
     """Return (file row, reason) pairs that Spruce it up should quarantine."""
     by_folder: dict[str, list] = defaultdict(list)
@@ -93,7 +301,12 @@ def plan_folder_cleanup(rows, preferred: str) -> list[tuple[object, str]]:
             continue
         subs = [row for row in members if str(row["extension"] or "").lower() in _SUB]
         names = [PurePosixPath(row["relative_path"]).name for row in subs]
+        video_stems = {PurePosixPath(row["relative_path"]).stem for row in videos}
         drop = set(subtitle_removals(names, preferred))
+        for name in list(drop):
+            if video_stem_subtitle(name, video_stems):
+                drop.discard(name)
+        drop.update(_redundant_preferred_srts(subs, preferred, video_stems))
         by_hash: dict[str, list] = defaultdict(list)
         for row in subs:
             digest = str(row["sha256"] or "")
@@ -105,6 +318,8 @@ def plan_folder_cleanup(rows, preferred: str) -> list[tuple[object, str]]:
             ordered = sorted(group, key=lambda row: _clean_name_rank(PurePosixPath(row["relative_path"]).name))
             for extra in ordered[1:]:
                 drop.add(PurePosixPath(extra["relative_path"]).name)
+        kept_names = _kept_preferred_names(subs, preferred, video_stems)
+        drop -= kept_names
         for row in members:
             name = PurePosixPath(row["relative_path"]).name
             if name in drop and str(row["extension"] or "").lower() in _SUB:
@@ -119,7 +334,7 @@ def queue_folder_cleanup(conn, settings, household_id: str, library_id: str, pre
     rows = list(
         conn.execute(
             """
-            SELECT id, relative_path, extension, sha256, media_type
+            SELECT id, relative_path, extension, sha256, media_type, size_bytes
             FROM files
             WHERE library_id = ? AND missing = 0
             """,
@@ -212,6 +427,9 @@ def apply_quarantine(settings, conn, proposal_id: str, actor: str) -> None:
     elif not library.writable:
         raise InvalidState("This folder is still read-only.")
     src = resolve_under(library.root, inside_relative(library, extra["relative_path"]))
+    if str(extra["extension"] or "").lower() in _SUB or src.suffix.lower() in _SUB:
+        settle_preferred_subtitles(src.parent, subtitle_language(settings), conn, library)
+        src = resolve_under(library.root, inside_relative(library, extra["relative_path"]))
     if not src.is_file():
         raise SourceChanged("That file is no longer in the library.")
     from keeper.capture_dates import apply_duplicate_stamp, plan_duplicate_stamp

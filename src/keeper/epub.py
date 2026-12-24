@@ -91,6 +91,7 @@ class BookMeta:
     grammar_only: bool = False
     catalog_no_series: bool = False
     previous_series_year: int | None = None
+    min_series_year: int | None = None
     matched: bool = False
     notes: list[str] = field(default_factory=list)
 
@@ -362,6 +363,14 @@ def book_relative_path(meta: BookMeta, *, with_author: bool = False) -> str:
     filename gets ' - Author' added.
     """
     from keeper.names import clamp_relative, destination_ok, sanitize_segment, usable_text
+    from keeper.series_id import kept_numbered_series
+
+    if not meta.omnibus and not usable_text(meta.series):
+        shelf_name, shelf_index = kept_numbered_series(meta)
+        if shelf_name:
+            meta.series = shelf_name
+            meta.series_index = meta.series_index or shelf_index
+            meta.catalog_no_series = False
 
     author = sanitize_segment(usable_text(meta.author) or "Unknown")
     ext = _book_extension(meta)
@@ -810,13 +819,7 @@ def settle_confidence(meta: BookMeta) -> None:
         if (meta.series and meta.series_index) or (meta.catalog_no_series and not meta.series):
             meta.needs_look = False
             confirmed = True
-    source_title = meta.file_title or meta.title or meta.filename
-    if derivative_catalog_title(meta.hc_title or "", source_title):
-        _discard_catalog(meta, "hardcover")
-    if derivative_catalog_title(meta.ol_title or "", source_title):
-        _discard_catalog(meta, "openlibrary")
-    if derivative_catalog_title(meta.wd_title or "", source_title):
-        _discard_catalog(meta, "wikidata")
+    discard_derivative_fields(meta)
     _choose_year(meta)
     polish_book_title(meta)
     if meta.year_disputed or meta.truncated:
@@ -885,8 +888,24 @@ def _consensus_publication_year(meta: BookMeta, filename_year: int | None) -> in
     return None
 
 
+def discard_derivative_fields(meta: BookMeta) -> bool:
+    """A study guide or summary contributes no title, year, series, or index."""
+    source_title = meta.file_title or meta.title or meta.filename
+    dropped = False
+    for source, title in (
+        ("hardcover", meta.hc_title),
+        ("openlibrary", meta.ol_title),
+        ("wikidata", meta.wd_title),
+    ):
+        if derivative_catalog_title(title or "", source_title):
+            _discard_catalog(meta, source)
+            dropped = True
+    return dropped
+
+
 def _choose_year(meta: BookMeta) -> None:
     """Catalog first publication wins. An OPF date is used only when it agrees."""
+    discard_derivative_fields(meta)
     filename_year = meta.name_year if isinstance(meta.name_year, int) else (
         meta.year if meta.year_source == "filename" and isinstance(meta.year, int) else None
     )

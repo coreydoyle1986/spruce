@@ -1297,7 +1297,10 @@ def _assign_plans(
             restore_kept_series(book_meta)
         dest = book_relative_path(book_meta) if book_meta is not None else ""
         if book_meta is not None and not book_meta.series:
-            dest = _standalone_book_name(book_meta, row, plans, reserved, bare_books)
+            from keeper.series_id import kept_numbered_series
+
+            if not kept_numbered_series(book_meta)[0]:
+                dest = _standalone_book_name(book_meta, row, plans, reserved, bare_books)
         dest, note = _claim_dest(clamp_relative(dest), row, reserved, claimants)
         if note and not str(dest).startswith("Books/"):
             reason = f"{reason} {note}".strip()

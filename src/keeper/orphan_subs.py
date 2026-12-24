@@ -264,27 +264,100 @@ def _idx_language(path) -> str:
     return ""
 
 
-def subtitle_lang_code(filename: str) -> str:
-    """ISO language code from the filename, or '' when the name does not say."""
-    low = str(filename or "").casefold()
-    if re.search(r"(^|[^a-z0-9])(?:en[-_ ]?(?:us|gb)|eng|english)([^a-z]|$)", low):
+_SUB_EXTENSIONS = {"srt", "ass", "ssa", "vtt", "sub", "idx"}
+_SUB_FLAGS = {"forced", "sdh", "hi", "cc"}
+_SUB_SKIP = {"und", "mul", "zxx"}
+
+
+def _subtitle_stem(filename: str) -> str:
+    low = str(filename or "").replace("\\", "/").casefold()
+    base = PurePosixPath(low).name
+    ext = PurePosixPath(base).suffix.lower().lstrip(".")
+    if ext in _SUB_EXTENSIONS:
+        return base[: -(len(ext) + 1)]
+    return PurePosixPath(base).stem
+
+
+def _token_lang(token: str) -> str:
+    """A language code or full language name. Flags and title words are not codes."""
+    raw = str(token or "").casefold().strip()
+    if not raw or raw in _SUB_FLAGS or raw in _SUB_SKIP or raw.isdigit():
+        return ""
+    if re.fullmatch(r"en[-_ ]?(?:us|gb)", raw):
         return "en"
-    tagged = re.search(
-        r"\.([a-z]{2,3})(?:\.\d+)?(?:\.(?:forced|sdh|hi|cc))?(?:\.\d+)?\.(?:srt|ass|ssa|vtt|sub|idx)$",
-        low,
-    )
-    if tagged:
-        raw = tagged.group(1)
-        if raw in {"en", "eng"} or _LANG.get(raw) == "en":
-            return "en"
-        if raw in _LANG:
-            return _LANG[raw]
-        if len(raw) == 2 and raw not in {"sdh", "cc", "hi"}:
-            return raw
-    for name, iso in _LANG.items():
-        if re.search(rf"(^|[^a-z0-9]){re.escape(name)}([^a-z0-9]|$)", low):
-            return iso
+    if raw in {"en", "eng"} or _LANG.get(raw) == "en":
+        return "en"
+    if raw in _LANG:
+        return _LANG[raw]
+    if re.fullmatch(r"[a-z]{2}", raw):
+        return raw
     return ""
+
+
+def _trailing_lang(stem: str) -> str:
+    """Language tag in the dot suffix, closest to the extension. Title words do not count."""
+    parts = str(stem or "").split(".")
+    if len(parts) < 2:
+        return ""
+    for part in reversed(parts[1:]):
+        token = part.casefold()
+        if token.isdigit() or token in _SUB_FLAGS or token in _SUB_SKIP:
+            continue
+        code = _token_lang(token)
+        if code:
+            return code
+        break
+    return ""
+
+
+def _bare_stem_lang(stem: str) -> str:
+    """2_eng.srt and spa.srt are language tags. A movie title is not."""
+    bare = re.sub(r"^\d+[_\-. ]+", "", str(stem or "").strip())
+    parts = [part for part in re.split(r"[\s._\-]+", bare) if part]
+    while parts and parts[-1] in _SUB_FLAGS:
+        parts.pop()
+    if not parts:
+        return ""
+    if len(parts) == 1:
+        token = parts[0]
+        if len(token) <= 3 or token in _LANG:
+            return _token_lang(token)
+        return ""
+    joined = " ".join(parts)
+    if re.fullmatch(r"en[-_ ]?(?:us|gb)", joined):
+        return "en"
+    return ""
+
+
+def _name_after_year(stem: str) -> str:
+    """A full language name after (YYYY). A name inside the title is left alone."""
+    match = re.search(r"\((?:19|20)\d{2}\)", str(stem or ""))
+    if match is None:
+        return ""
+    tail = stem[match.end() :]
+    best_at = -1
+    best = ""
+    for name, iso in _LANG.items():
+        if len(name) < 4:
+            continue
+        found = re.search(rf"(^|[^a-z0-9]){re.escape(name)}([^a-z0-9]|$)", tail)
+        if found is not None and found.start() >= best_at:
+            best_at = found.start()
+            best = iso
+    return best
+
+
+def subtitle_lang_code(filename: str) -> str:
+    """ISO language code from the filename, or '' when the name does not say.
+
+    Two- and three-letter codes match only a trailing dot suffix (``.tur.srt``,
+    ``.may.dut.srt``, ``.eng.3.srt``) or a stem that is itself a language tag
+    (``2_eng.srt``, ``spa.srt``). A word inside a title, including before ``(YYYY)``,
+    is not a language code. Full language names match after ``(YYYY)`` or as the
+    whole subtitle name.
+    """
+    stem = _subtitle_stem(filename)
+    return _trailing_lang(stem) or _bare_stem_lang(stem) or _name_after_year(stem)
 
 
 def subtitle_language(filename: str) -> str:
@@ -310,18 +383,7 @@ def subtitle_suffix(filename: str) -> str:
         flag = ".cc"
     else:
         flag = ""
-    code = ""
-    tagged = re.search(r"\.([a-z]{2,3})\.(?:srt|ass|ssa|vtt|sub|idx)$", low)
-    if tagged:
-        raw = tagged.group(1)
-        code = _LANG.get(raw, raw if len(raw) == 2 else "")
-    if not code:
-        for name, iso in _LANG.items():
-            if re.search(rf"(^|[^a-z]){re.escape(name)}([^a-z]|$)", low):
-                code = iso
-                break
-    if not code:
-        code = "und"
+    code = subtitle_lang_code(filename) or "und"
     return f".{code}{flag}{forced}{ext}"
 
 

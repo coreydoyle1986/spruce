@@ -337,24 +337,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             from keeper.timeutil import utcnow
 
             for card in _duplicate_cards(kconn, kind, app.state.keeper):
+                for path in card.get("paths") or []:
+                    duplicate_paths.add(path)
                 duplicate_paths.add(card.get("incoming_path") or "")
                 duplicate_paths.add(card.get("existing_path") or "")
                 label = str(card.get("match_label") or "")
                 if "Exact" not in label or not card.get("ready"):
                     continue
-                drop = str(card.get("file_id") or "")
                 keep = str(card.get("keep_id") or "")
-                if not drop or not keep or drop == keep:
-                    continue
-                try:
-                    _trash_photo_or_file(kconn, drop, keep, row["username"])
-                except KeeperError:
-                    continue
-                kconn.execute(
-                    "UPDATE proposals SET status = 'applied', applied_at = ? WHERE file_id = ? AND status IN ('pending', 'approved')",
-                    (utcnow(), drop),
-                )
-                applied_dupes += 1
+                drops = [str(item) for item in (card.get("drop_ids") or []) if item and item != keep]
+                if not drops:
+                    drop = str(card.get("file_id") or "")
+                    if drop and drop != keep:
+                        drops = [drop]
+                for drop in drops:
+                    if not drop or not keep or drop == keep:
+                        continue
+                    try:
+                        _trash_photo_or_file(kconn, drop, keep, row["username"])
+                    except KeeperError:
+                        continue
+                    kconn.execute(
+                        "UPDATE proposals SET status = 'applied', applied_at = ? WHERE file_id = ? AND status IN ('pending', 'approved')",
+                        (utcnow(), drop),
+                    )
+                    applied_dupes += 1
             if applied_dupes:
                 kconn.commit()
             ready_ids = set()
@@ -421,12 +428,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             proposal_id = str(form.get("proposal_id") or "")
             file_id = str(form.get("file_id") or "")
             keep_id = str(form.get("keep_id") or "")
+            drop_ids = [str(item) for item in form.getlist("drop_id") if ID_RE.fullmatch(str(item))]
             try:
-                if proposal_id and ID_RE.fullmatch(proposal_id):
+                if proposal_id and ID_RE.fullmatch(proposal_id) and not drop_ids:
                     from keeper.plex_apply import trash_leftover_copy
 
                     keep = {"existing": "existing", "incoming": "incoming", "trash": "trash"}.get(action, "")
                     trash_leftover_copy(app.state.keeper, kconn, proposal_id, row["username"], keep=keep)
+                elif drop_ids and keep_id and ID_RE.fullmatch(keep_id) and action in {"keep-group", "trash", "existing", "incoming"}:
+                    for drop_id in drop_ids:
+                        if drop_id == keep_id:
+                            continue
+                        _trash_photo_or_file(kconn, drop_id, keep_id, row["username"])
                 elif file_id and ID_RE.fullmatch(file_id) and keep_id and ID_RE.fullmatch(keep_id) and action in {"trash", "existing", "incoming"}:
                     drop_id, held_id = (file_id, keep_id) if action != "incoming" else (keep_id, file_id)
                     _trash_photo_or_file(kconn, drop_id, held_id, row["username"])
@@ -1472,6 +1485,9 @@ def _last_scan_line(kconn, kind: str, waiting: int) -> str:
 def _library_items(cards: list[dict], duplicates: list[dict], look: str) -> list[dict]:
     taken = set()
     for card in duplicates:
+        for path in card.get("paths") or []:
+            if path:
+                taken.add(path)
         if card.get("incoming_path"):
             taken.add(card["incoming_path"])
         if card.get("existing_path"):
@@ -1863,6 +1879,53 @@ def _file_badge(path: str, media: str) -> str:
     return "File"
 
 
+def _exact_group_card(keep, extras: list, *, exact: bool) -> dict:
+    from keeper.quality import badge_for, quality_reason
+
+    members = [keep, *extras]
+    mapped = _duplicate_kind(keep["media_type"], keep["relative_path"] or "")
+    shown = []
+    for member in members:
+        facts_path = member["relative_path"] or ""
+        media = member["media_type"] or ""
+        from doyle.keeper_mod import file_facts
+
+        facts = file_facts(member)
+        is_keep = member["file_id"] == keep["file_id"]
+        rival = extras[0] if is_keep else keep
+        shown.append(
+            {
+                "file_id": member["file_id"],
+                "path": facts_path,
+                "size": facts["size_label"],
+                "when": facts["when_label"],
+                "dims": facts["dimension_label"],
+                "video": _video_preview(facts_path),
+                "preview": _image_preview(facts_path, media),
+                "badge": badge_for(member, keep["file_id"], exact=exact),
+                "reason": quality_reason(keep, rival, mapped) if is_keep else "",
+                "keep": is_keep,
+                "drop_ids": [item["file_id"] for item in members if item["file_id"] != member["file_id"]],
+            }
+        )
+    return {
+        "grouped": True,
+        "proposal_id": "",
+        "file_id": keep["file_id"],
+        "keep_id": keep["file_id"],
+        "kind": mapped,
+        "incoming_path": extras[0]["relative_path"],
+        "existing_path": keep["relative_path"],
+        "paths": [member["relative_path"] for member in members],
+        "drop_ids": [member["file_id"] for member in extras],
+        "members": shown,
+        "match_label": "Ready to spruce · Exact (bytes)",
+        "ready": True,
+        "keep_incoming": False,
+        "reason": quality_reason(keep, extras[0], mapped),
+    }
+
+
 def _duplicate_cards(kconn, kind: str, settings=None) -> list[dict]:
     from doyle.keeper_mod import file_facts
     from keeper.quality import badge_for, choose_best, quality_reason
@@ -1891,6 +1954,7 @@ def _duplicate_cards(kconn, kind: str, settings=None) -> list[dict]:
         mapped_keep = _duplicate_kind(members[0]["media_type"], members[0]["relative_path"] or "")
         keep_id = choose_best(members, mapped_keep, exact=members[0]["kind"] == "exact")
         keep = next(member for member in members if member["file_id"] == keep_id)
+        extras = []
         for extra in members:
             if extra["file_id"] == keep_id:
                 continue
@@ -1899,6 +1963,13 @@ def _duplicate_cards(kconn, kind: str, settings=None) -> list[dict]:
                 continue
             if _duplicate_kind(keep["media_type"], keep["relative_path"] or "") != mapped:
                 continue
+            extras.append(extra)
+        exact = group_kind == "exact"
+        if exact and len(extras) >= 2:
+            cards.append(_exact_group_card(keep, extras, exact=True))
+            continue
+        for extra in extras:
+            mapped = _duplicate_kind(extra["media_type"], extra["relative_path"] or "")
             incoming_facts = file_facts(extra)
             existing_facts = file_facts(keep)
             exact = group_kind == "exact"

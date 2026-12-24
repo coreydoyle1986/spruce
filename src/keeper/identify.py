@@ -190,10 +190,19 @@ def apply_winner(meta, *, title: str, author: str, series: str, index: str, year
     else:
         meta.grammar_only = False
         meta.matched = True
-        kept = bool(meta.series) and (
-            any("was kept from the file" in note for note in meta.notes)
-            or bool(getattr(meta, "folder_series", "") and getattr(meta, "opf_series", ""))
+        from keeper.series_id import kept_numbered_series
+
+        shelf_name, shelf_index = kept_numbered_series(meta)
+        kept = bool(shelf_name) or (
+            bool(meta.series)
+            and (
+                any("was kept from the file" in note for note in meta.notes)
+                or bool(getattr(meta, "folder_series", "") and getattr(meta, "opf_series", ""))
+            )
         )
+        if kept and shelf_name and not meta.series:
+            meta.series = shelf_name
+            meta.series_index = meta.series_index or shelf_index
         if kept:
             meta.catalog_no_series = False
         else:

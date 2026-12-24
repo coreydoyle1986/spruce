@@ -166,9 +166,17 @@ def restore_kept_series(meta) -> None:
     """A series kept from the file or folder stays, even when a catalog names no series."""
     if getattr(meta, "omnibus", False):
         return
-    from keeper.series_id import series_key
+    from keeper.series_id import kept_numbered_series, series_key
     from keeper.wikidata import non_book_series
 
+    shelf_name, shelf_index = kept_numbered_series(meta)
+    if shelf_name and (not meta.series or series_key(str(meta.series)) == series_key(shelf_name)):
+        meta.series = meta.series or shelf_name
+        if not meta.series_index:
+            meta.series_index = shelf_index
+        meta.series_source = meta.series_source or "file"
+        meta.catalog_no_series = False
+        return
     kept = any("was kept from the file" in note for note in getattr(meta, "notes", []))
     folder = str(getattr(meta, "folder_series", "") or "")
     folder_index = str(getattr(meta, "folder_index", "") or "")
@@ -506,6 +514,9 @@ def _year(meta, allow_reprints: bool = False, trust_identity: bool = False) -> F
     """The first publication is the earliest credible year. Later dates are reprints."""
     from datetime import datetime, timezone
 
+    from keeper.epub import discard_derivative_fields
+
+    discard_derivative_fields(meta)
     votes: list[tuple[str, int]] = []
     for source, raw in (
         ("Hardcover", meta.hc_year),
@@ -521,9 +532,18 @@ def _year(meta, allow_reprints: bool = False, trust_identity: bool = False) -> F
             continue
         if not any(item[0] == source and item[1] == year for item in votes):
             votes.append((source, year))
-    series_clash = any("earlier than the previous book" in note for note in getattr(meta, "notes", []))
     ceiling = datetime.now(timezone.utc).year
     votes = [(source, year) for source, year in votes if 1000 <= year <= ceiling]
+    floor = getattr(meta, "min_series_year", None)
+    if isinstance(floor, int):
+        later = [(source, year) for source, year in votes if year >= floor]
+        if later:
+            votes = later
+            meta.notes = [note for note in meta.notes if "earlier than the previous book" not in note]
+        elif votes and not any("earlier than the previous book" in note for note in meta.notes):
+            meta.notes.append("The year is earlier than the previous book in this series, so this needs a look.")
+    series_clash = any("earlier than the previous book" in note for note in getattr(meta, "notes", []))
+    floor_years = {year for _source, year in votes}
     if not votes:
         return FieldVerdict("year", "", "file", "NEEDS LOOK", "no year")
     grouped: dict[int, list[str]] = {}
@@ -661,12 +681,40 @@ def _year(meta, allow_reprints: bool = False, trust_identity: bool = False) -> F
                 sources = ["the book"]
                 passed = True
     year = _chronological_year(meta, year, catalog_by_year, file_years)
+    paired = _paired_file_year(meta)
+    if (
+        paired is not None
+        and isinstance(year, int)
+        and paired - year > 2
+        and not _earlier_year_corroborated(meta, year, catalog_by_year)
+    ):
+        year = paired
+        passed = True
+        disagreed = ""
+    tie_in = _prefer_wikidata_over_tie_in(meta, year, catalog_by_year)
+    if tie_in != year:
+        year = tie_in
+        passed = True
+        disagreed = ""
+    if _study_guide_rejected(meta) and isinstance(year, int):
+        original_pool = list(file_years) + list(catalog_by_year)
+        if original_pool:
+            earliest = min(original_pool)
+            if year >= earliest + 5:
+                year = earliest
+                passed = True
+                disagreed = ""
     guarded = reconcile_publication_year(meta, year, catalog_by_year)
     if guarded != year:
         year = guarded
         passed = True
         disagreed = ""
     sources = grouped.get(year, sources)
+    if isinstance(floor, int) and isinstance(year, int) and year >= floor and len(floor_years) == 1 and year in floor_years:
+        passed = True
+        disagreed = ""
+        series_clash = False
+        meta.notes = [note for note in meta.notes if "earlier than the previous book" not in note]
     meta.year = year
     meta.year_source = _year_source(sources) if sources else "file"
     meta.year_disputed = not passed
@@ -696,6 +744,9 @@ def reconcile_publication_year(meta, year: int | None, catalog_by_year: dict[int
     if len(set(anchors)) != 1:
         return year
     anchor = anchors[0]
+    floor = getattr(meta, "min_series_year", None)
+    if isinstance(floor, int) and anchor < floor and isinstance(year, int) and year >= floor:
+        return year
     if year == anchor:
         return year
     grouped = catalog_by_year or {}
@@ -787,6 +838,53 @@ def _hardcover_filename_consensus(meta) -> int | None:
     if isinstance(ol, int) and ol == wd:
         return ol
     return None
+
+
+def _paired_file_year(meta) -> int | None:
+    """The year written in both the filename and the book, when they agree."""
+    file_year = meta.file_year if isinstance(getattr(meta, "file_year", None), int) else None
+    name_year = meta.name_year if isinstance(getattr(meta, "name_year", None), int) else None
+    if file_year is not None and name_year is not None and file_year == name_year:
+        return file_year
+    return None
+
+
+def _earlier_year_corroborated(meta, year: int, catalog_by_year: dict[int, list[str]]) -> bool:
+    """An earlier catalog year needs two catalogs, or an ISBN edition match."""
+    votes = sum(len(labels) for item, labels in catalog_by_year.items() if abs(item - year) <= 1)
+    if votes >= 2:
+        return True
+    isbn = bool(getattr(meta, "ol_isbn", False) or str(getattr(meta, "isbn", "") or "").strip())
+    return bool(isbn and _catalog_confirmed_book(meta))
+
+
+def _film_series_dropped(meta) -> bool:
+    from keeper.wikidata import non_book_series
+
+    if any("non-book series" in str(note).casefold() for note in getattr(meta, "notes", [])):
+        return True
+    for raw in (
+        getattr(meta, "file_series", ""),
+        getattr(meta, "opf_series", ""),
+        getattr(meta, "name_series", ""),
+        getattr(meta, "folder_series", ""),
+    ):
+        if raw and non_book_series(str(raw)):
+            return True
+    return False
+
+
+def _prefer_wikidata_over_tie_in(meta, year: int | None, catalog_by_year: dict[int, list[str]]) -> int | None:
+    """A movie tie-in year does not replace Wikidata's original publication year."""
+    if not isinstance(year, int) or not _film_series_dropped(meta):
+        return year
+    wiki = [item for item, labels in catalog_by_year.items() if "Wikidata" in labels]
+    if not wiki:
+        return year
+    original = min(wiki)
+    if year >= original + 5:
+        return original
+    return year
 
 
 def _study_guide_rejected(meta) -> bool:
@@ -1069,10 +1167,22 @@ def _prefer_shelf_series(catalog: list, file_series: str, folder_series: str) ->
 
 
 def _series(meta) -> FieldVerdict:
-    from keeper.series_id import canonical_series, series_key, series_names_agree
+    from keeper.series_id import canonical_series, kept_numbered_series, series_key, series_names_agree
 
     if meta.omnibus:
         return FieldVerdict("series", "", "", "NEEDS LOOK", "this looks like an omnibus")
+    shelf_name, shelf_index = kept_numbered_series(meta)
+    if shelf_name:
+        meta.catalog_no_series = False
+        if not meta.series or series_key(str(meta.series)) == series_key(shelf_name):
+            meta.series = shelf_name
+            meta.series_index = meta.series_index or shelf_index
+            meta.series_source = meta.series_source or "file"
+        folder = str(getattr(meta, "folder_series", "") or "")
+        opf = str(getattr(meta, "opf_series", "") or getattr(meta, "file_series", "") or "")
+        if folder and opf and series_key(folder) == series_key(opf) == series_key(shelf_name):
+            label = f"{meta.series} #{meta.series_index}" if meta.series_index else meta.series
+            return FieldVerdict("series", label, "file", "PASS", "the folder and the file name the same series")
     catalog = _catalog_rows(meta)
     from keeper.series_id import placeholder_series as _blank
 

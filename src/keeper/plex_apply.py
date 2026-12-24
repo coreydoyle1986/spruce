@@ -147,7 +147,7 @@ def plan_moves(settings: Settings, conn: sqlite3.Connection, proposal_id: str) -
     reserved: set[str] = set()
     preferred = _preferred_language(settings)
     for extra in _sidecars(src, preferred):
-        name = _unused_sidecar(dest.parent, _sidecar_name(src, extra, dest), reserved)
+        name = _unused_sidecar(dest.parent, _sidecar_name(src, extra, dest, preferred), reserved)
         reserved.add(name.casefold())
         extra_dest = dest.parent / name
         if extra_dest.resolve() == extra.resolve():
@@ -157,8 +157,9 @@ def plan_moves(settings: Settings, conn: sqlite3.Connection, proposal_id: str) -
         moves.append((extra, extra_dest, extra_from))
     if dest.exists() and dest.resolve() != src.resolve() and not _same_high_copy(conn, proposal_id, prop["dest_relative_path"]):
         raise OutputConflict("A file is already at the new name. Nothing was moved.")
+    moving = {source.resolve() for source, _target, _shown in moves}
     for source, target, _shown in moves:
-        if target.exists() and target.resolve() != source.resolve():
+        if target.exists() and target.resolve() != source.resolve() and target.resolve() not in moving:
             raise OutputConflict("A file is already at the new name. Nothing was moved.")
         if not _same_library(library.root, source) or not _same_library(library.root, target):
             raise PathSafetyError("Refusing to move a file out of its library.")
@@ -631,8 +632,25 @@ def _foreign_subtitle(path: Path, preferred: str = "en") -> bool:
     """True when the filename names a language other than the preferred one."""
     if path.suffix.lower() not in _SUBTITLE or preferred == "all":
         return False
+    if _untagged_video_sidecar(path):
+        return False
     code = _subtitle_code(path)
     return bool(code) and code != preferred
+
+
+def _untagged_video_sidecar(path: Path) -> bool:
+    """``Movie (Year).srt`` beside ``Movie (Year).mkv`` is the video's own subtitle."""
+    if path.suffix.lower() != ".srt":
+        return False
+    try:
+        videos = [
+            item
+            for item in path.parent.iterdir()
+            if item.is_file() and item.suffix.lower() in _VIDEO and item.stem.casefold() == path.stem.casefold()
+        ]
+    except OSError:
+        return False
+    return bool(videos)
 
 
 def _subtitle_files(src: Path) -> list[Path]:
@@ -722,14 +740,62 @@ def _preferred_subtitles(src: Path, preferred: str = "en") -> list[Path]:
     return kept
 
 
+def _subtitle_keep_and_drop(src: Path, preferred: str = "en") -> tuple[list[Path], list[Path]]:
+    """One full preferred subtitle, one tiny forced track, and the redundant rest."""
+    from keeper.folder_cleanup import classify_preferred_srts
+
+    paths = _preferred_subtitles(src, preferred)
+    keep, hash_extras = _dedupe_subtitles(paths)
+    sized = []
+    for path in keep:
+        if path.suffix.lower() != ".srt":
+            continue
+        code = _subtitle_code(path)
+        if code != preferred and not _untagged_video_sidecar(path):
+            continue
+        try:
+            sized.append((path, path.stat().st_size))
+        except OSError:
+            continue
+    plan = classify_preferred_srts([(path.name, size) for path, size in sized])
+    primary_name = str(plan.get("primary") or "")
+    if not primary_name:
+        return keep, hash_extras
+    by_name = {path.name: path for path, _size in sized}
+    primary = by_name.get(primary_name)
+    forced = by_name.get(str(plan.get("forced") or ""))
+    chosen = [item for item in (primary, forced) if item is not None]
+    chosen_ids = {item.resolve() for item in chosen}
+    other = [path for path in keep if path.suffix.lower() != ".srt"]
+    extras = list(hash_extras)
+    for path in keep:
+        if path.suffix.lower() != ".srt":
+            continue
+        if path.resolve() in chosen_ids:
+            continue
+        if path.name not in {item.name for item, _size in sized}:
+            chosen.append(path)
+            continue
+        if path.name in set(plan.get("extras") or []):
+            extras.append(path)
+        elif _SDH_NAME.search(path.name):
+            chosen.append(path)
+        else:
+            extras.append(path)
+    return other + chosen, extras
+
+
+_SDH_NAME = re.compile(r"(?i)(?:^|[^a-z])(?:sdh|hi|cc)(?:[^a-z]|$)")
+
+
 def _matched_subtitles(src: Path, preferred: str = "en") -> list[Path]:
     """Stem matches, plus the only subtitle beside the video."""
-    keep, _extras = _dedupe_subtitles(_preferred_subtitles(src, preferred))
+    keep, _extras = _subtitle_keep_and_drop(src, preferred)
     return keep
 
 
 def _duplicate_subtitles(src: Path, preferred: str = "en") -> list[Path]:
-    _keep, extras = _dedupe_subtitles(_preferred_subtitles(src, preferred))
+    _keep, extras = _subtitle_keep_and_drop(src, preferred)
     return sorted(extras, key=lambda item: item.name)
 
 
@@ -755,17 +821,57 @@ def _sidecars(src: Path, preferred: str = "en") -> list[Path]:
             continue
         if any(child.stem == stem or child.name.startswith(stem + ".") for stem in stems):
             matched.append(child)
-    matched.extend(_matched_subtitles(src, preferred))
-    return sorted(matched, key=lambda item: item.name)
+    subtitles = _matched_subtitles(src, preferred)
+    subtitles.sort(key=lambda item: _sidecar_move_rank(src, item, preferred))
+    matched.extend(subtitles)
+    return matched
 
 
-def _sidecar_name(src: Path, extra: Path, dest: Path) -> str:
+def _sidecar_move_rank(src: Path, path: Path, preferred: str) -> tuple:
+    """Move a stub that currently owns the clean ``.eng.srt`` name before the full track."""
+    from keeper.folder_cleanup import preferred_subtitle_names
+
+    primary_name, _forced_name = preferred_subtitle_names(src.stem, preferred)
+    holds_primary = path.name.casefold() == primary_name.casefold()
+    return (0 if holds_primary else 1, path.name.casefold())
+
+
+def _sidecar_name(src: Path, extra: Path, dest: Path, preferred: str = "en") -> str:
     src_stems = _name_stems(src)
     dest_stem = _name_stems(dest)[0]
+    clean = _clean_preferred_name(src, extra, dest_stem, preferred)
+    if clean:
+        return clean
     for src_stem in src_stems:
         if extra.stem == src_stem or extra.name.startswith(src_stem + "."):
             return f"{dest_stem}{extra.name[len(src_stem):]}"
     return f"{dest_stem}{_flag_suffix(extra.name)}"
+
+
+def _clean_preferred_name(src: Path, extra: Path, dest_stem: str, preferred: str) -> str:
+    """When several preferred .srt tracks share a folder, keep one clean full name."""
+    from keeper.folder_cleanup import classify_preferred_srts, preferred_subtitle_names
+
+    if extra.suffix.lower() != ".srt":
+        return ""
+    keep, _extras = _subtitle_keep_and_drop(src, preferred)
+    srt = []
+    for path in keep:
+        if path.suffix.lower() != ".srt":
+            continue
+        try:
+            srt.append((path, path.stat().st_size))
+        except OSError:
+            continue
+    plan = classify_preferred_srts([(path.name, size) for path, size in srt])
+    if not plan.get("primary"):
+        return ""
+    primary_name, forced_name = preferred_subtitle_names(dest_stem, preferred)
+    if extra.name == plan.get("primary"):
+        return primary_name
+    if plan.get("forced") and extra.name == plan.get("forced"):
+        return forced_name
+    return ""
 
 
 def _flag_suffix(name: str) -> str:
@@ -1214,10 +1320,14 @@ def trash_exact_photo_duplicate(settings: Settings, conn, keep_id: str, extra_id
     extra = conn.execute("SELECT * FROM files WHERE id = ?", (extra_id,)).fetchone()
     if keep is None or extra is None:
         raise InvalidState("That photo is not in the library.")
-    allowed = {"photo", "video"}
+    allowed = {"photo", "video", "movie"}
     if keep["media_type"] not in allowed or extra["media_type"] not in allowed:
         raise InvalidState("Only a photo can be removed from Photos.")
-    if (keep["media_type"] == "video" or extra["media_type"] == "video") and not (
+    video_like = {"video", "movie"}
+    # A photo and a movie are not the same kind of file, even when the bytes match.
+    if (keep["media_type"] == "photo") != (extra["media_type"] == "photo"):
+        raise InvalidState("Only a photo can be removed from Photos.")
+    if (keep["media_type"] in video_like or extra["media_type"] in video_like) and not (
         keep["sha256"] and keep["sha256"] == (extra["sha256"] or "")
     ):
         raise InvalidState("Only an exact duplicate can be removed from Photos.")

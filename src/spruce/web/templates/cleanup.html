@@ -71,6 +71,32 @@
   </form>
   {% endif %}
 </article>
+{% elif item.grouped %}
+<article class="card dupe-row" data-duplicate="{{ item.file_id }}" data-exact-group="{{ item.members|length }}">
+  <p class="muted">{{ item.match_label }}</p>
+  <div class="dup-group">
+    {% for member in item.members %}
+    <div class="alike-photo">
+      {% if member.badge %}<span class="quality-badge">{{ member.badge }}</span><br>{% endif %}
+      {% if member.video and member.file_id %}<video class="inline-video" controls preload="metadata" playsinline src="/media/video/{{ member.file_id }}"></video><span class="file-badge" hidden>Video</span>{% elif member.preview and member.file_id %}<a href="/library/files/{{ member.file_id }}/preview"><img src="/library/files/{{ member.file_id }}/thumbnail" alt="Preview of {{ member.path }}"></a>{% endif %}
+      <span class="path">{{ member.path }}</span>
+      <span class="muted">{{ member.size }} · {{ member.when }}{% if member.dims %} · {{ member.dims }}{% endif %}</span>
+      {% if member.reason %}<span class="muted">{{ member.reason }}</span>{% endif %}
+      <form method="post" action="/dupes/resolve">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="file_id" value="{{ member.file_id }}">
+        <input type="hidden" name="keep_id" value="{{ member.file_id }}">
+        <input type="hidden" name="kind" value="{{ kind }}">
+        <input type="hidden" name="action" value="keep-group">
+        {% for drop_id in member.drop_ids %}
+        <input type="hidden" name="drop_id" value="{{ drop_id }}">
+        {% endfor %}
+        <button {% if not member.keep %}class="secondary" {% endif %}type="submit" {% if kind == 'photo' and not photos_deletes %}disabled{% endif %}>Keep this copy</button>
+      </form>
+    </div>
+    {% endfor %}
+  </div>
+</article>
 {% else %}
 <article class="card dupe-row" data-duplicate="{{ item.file_id }}">
   <p class="muted">{{ item.match_label }}</p>

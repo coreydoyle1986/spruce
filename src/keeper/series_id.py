@@ -884,6 +884,38 @@ def filename_clue(filename: str) -> tuple[str, str, str, str, int | None] | None
     return title, series, _index(index) if index else "", author, year
 
 
+def kept_numbered_series(meta) -> tuple[str, str]:
+    """Folder or OPF series and index, when no catalog names a different literary series."""
+    from keeper.wikidata import non_book_series
+
+    folder = " ".join(str(getattr(meta, "folder_series", "") or "").split())
+    folder_index = str(getattr(meta, "folder_index", "") or "").strip()
+    opf = " ".join(str(getattr(meta, "opf_series", "") or getattr(meta, "file_series", "") or "").split())
+    opf_index = str(getattr(meta, "opf_index", "") or getattr(meta, "file_index", "") or "").strip()
+    literary = []
+    for raw in (
+        getattr(meta, "hc_series", ""),
+        getattr(meta, "ol_series", ""),
+        getattr(meta, "wd_series", ""),
+    ):
+        name = " ".join(str(raw or "").split())
+        if name and series_key(name) and not non_book_series(name):
+            literary.append(name)
+
+    def conflicts(name: str) -> bool:
+        if not name or not series_key(name) or non_book_series(name):
+            return True
+        return any(series_key(other) != series_key(name) for other in literary)
+
+    if folder and folder_index and not conflicts(folder):
+        if opf and series_key(opf) and not non_book_series(opf) and series_key(opf) != series_key(folder):
+            return "", ""
+        return folder, folder_index
+    if opf and opf_index and not conflicts(opf):
+        return opf, opf_index
+    return "", ""
+
+
 def folder_clue(relative: str) -> tuple[str, str]:
     """Books/Series/05 - Title.epub is evidence of that series and index."""
     parts = [part for part in str(relative or "").replace("\\", "/").split("/") if part]
@@ -1289,6 +1321,13 @@ def corroborate_library(metas: list) -> None:
     for meta in metas:
         if getattr(meta, "omnibus", False):
             continue
+        if not meta.series:
+            shelf_name, shelf_index = kept_numbered_series(meta)
+            if shelf_name:
+                meta.series = shelf_name
+                meta.series_index = meta.series_index or shelf_index
+                meta.series_source = meta.series_source or "file"
+                meta.catalog_no_series = False
         if meta.series:
             continue
         if author_of(meta) and author_of(meta) in authors_with_series:
@@ -1374,7 +1413,7 @@ def _drop_subtitle_series(meta) -> None:
 
 
 def _repair_years(metas: list, author_of) -> None:
-    """An OPF date earlier than the previous book falls through to the filename, then Open Library."""
+    """Record the previous main-line year so an impossible earlier vote can be dropped."""
     groups: dict[tuple[str, str], list] = {}
     for meta in metas:
         if meta.series and meta.series_index and author_of(meta):
@@ -1385,13 +1424,10 @@ def _repair_years(metas: list, author_of) -> None:
         for meta in ordered:
             if _side_story_index(meta.series_index):
                 continue
-            if previous is not None and isinstance(meta.year, int) and meta.year < previous:
-                meta.needs_look = True
-                meta.year_disputed = True
-                if not any("earlier than the previous book" in note for note in meta.notes):
-                    meta.notes.append("The year is earlier than the previous book in this series, so this needs a look.")
-            if isinstance(meta.year, int) and not getattr(meta, "year_disputed", False):
-                previous = max(previous or meta.year, meta.year)
+            if isinstance(previous, int):
+                meta.min_series_year = previous
+            if isinstance(meta.year, int) and (previous is None or meta.year >= previous):
+                previous = meta.year if previous is None else max(previous, meta.year)
 
 
 def _side_story_index(value: str) -> bool:
